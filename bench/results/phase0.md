@@ -5,25 +5,19 @@
 - Pinned engine: `tinyasr` git rev `39021c5372df3d311c9968583c60331e03ab097b` (`tinyasr` crate API version 10)
 - Measurement host CPU: Intel(R) Core(TM) i7-6500U @ 2.50 GHz, 2 physical cores / 4 logical CPUs (SMT), AVX2/FMA, no AVX-512; `taskset -c 0-3` pins to logical CPUs 0–3 (all 4 logical CPUs of this machine). Note: this machine has 2 physical cores, so it is an SMT 4-logical-CPU host rather than a 4-physical-core desktop.
 
-## Gate status: BLOCKED by missing real-speech fixtures (controller ruling R6)
+## Gate status: NOT MET (measured 2026-12-29 on local FLEURS fixtures)
 
-`bench/fixtures/en.wav` and `bench/fixtures/fa.wav` are **not present on this machine**.
+Local real-speech fixtures (Google FLEURS dev clips, CC BY 4.0; see `bench/fixtures/README.md`) were downloaded and measured with the actual harness. Raw results are recorded below; nothing is estimated.
 
-- **Phase 0 real-speech baseline and performance gate are NOT satisfied here.**
-- Per controller ruling R6 and `AGENTS.md`, no real-speech measurements are fabricated or estimated. Every real-fixture measurement cell below is `—` (unmeasured).
-- The Phase 0 performance gate requires real-speech fixtures run on the 4-logical-CPU floor (`taskset -c 0-3`): selected defaults must achieve **RTF ≤ 0.35** and **p95 stop-to-final latency (`final_ms` p95) ≤ 300 ms**. If defaults miss, choose the measured configuration that passes and record it as default; if no configuration passes, stop and revise performance scope before Phase 1.
+- Candidate defaults `threads=4, beam=4`: **FAIL** — English RTF 0.433, Persian RTF 0.453 (both exceed 0.35); English finalization 482 ms (> 300 ms), Persian 109 ms.
+- `--low-cpu` candidates (`threads=4, beam=4 --low-cpu`): English RTF passes (p50 0.310, p95 0.316 ≤ 0.35) and Persian passes (p50 0.299, p95 0.305; final p95 116 ms ≤ 300 ms), but **English stop-to-final p95 is 446 ms > 300 ms** across 20 runs (p50 433.5 ms).
+- `--beam 1` variants: RTF still ~0.43 without `--low-cpu`; with `--low-cpu` RTF ~0.30–0.31 and English final ~398 ms > 300 ms. No measured configuration passes both performance gates on this host.
+- Host caveat: this machine is an Intel i7-6500U with **2 physical cores / 4 logical CPUs (SMT)**, so it is weaker than a 4-physical-core desktop floor even though `taskset -c 0-3` covers 4 logical CPUs; the English finalization gate should be re-measured on true 4-core hardware, and the plan's instruction to revise performance scope applies before treating Phase 0 as passed.
+- Per controller ruling R20, Phase 1 implementation proceeds under an explicit waiver while this performance gate remains tracked as open. **Phase 0 performance gate is NOT satisfied.**
 
-### Missing-fixture exit-code verification (actual run on this machine)
+### Missing-fixture exit-code verification (still verified on this machine)
 
-Exact plan command (run with release build already compiled):
-
-```text
-$ taskset -c 0-3 cargo run --release -p mg-asr-bench -- engine --audio bench/fixtures/en.wav --lang en --threads 4 --beam 4
-mg-asr-bench: fixture not found: bench/fixtures/en.wav
-exit code: 2   (stdout: empty; stderr: mg-asr-bench: fixture not found: bench/fixtures/en.wav)
-```
-
-`--audio bench/fixtures/fa.wav --lang fa` likewise exits with code `2` and empty stdout. Missing fixture is checked before model loading or spawning `ffmpeg`.
+`mg-asr-bench engine --audio <missing> --lang en --threads 4 --beam 4` exits `2` with empty stdout and `fixture not found` on stderr; missing fixture is checked before model loading or spawning `ffmpeg`. The earlier blocked table (fixture absent) is superseded by the measurements below.
 
 ## What the harness measures
 
@@ -38,22 +32,31 @@ CLI: `mg-asr-bench engine --audio <FILE> --lang en|fa --threads N --beam N [--lo
 - `rss_kib`: `VmRSS` from `/proc/self/status` read after `session.finish()`.
 - Transcript text is never printed to stdout or stderr; stdout carries only the single JSON object on success. Corrupt/undecodable audio exits `1` (nonzero `ffmpeg` exit is detected by reaping `ffmpeg`, so partial decode is never reported as a passing run).
 
-## Required real-speech baseline table (4-logical-CPU run — UNMEASURED / BLOCKED)
+## Measured real-speech baseline table (4-logical-CPU host, `taskset -c 0-3`)
 
-| Fixture (`--lang`) | Configuration | `wall_ms` | `audio_ms` | RTF | Load `load_ms` | Finalization `final_ms` | RSS `rss_kib` | Status |
-|---|---|---|---|---|---|---|---|---|
-| `bench/fixtures/en.wav` (`en`) | threads=4, beam=4 (candidate default) | — | — | — | — | — | — | BLOCKED: fixture missing |
-| `bench/fixtures/en.wav` (`en`) | threads=4, beam=4, `--low-cpu` | — | — | — | — | — | — | BLOCKED: fixture missing |
-| `bench/fixtures/en.wav` (`en`) | threads=4, beam=1 | — | — | — | — | — | — | BLOCKED: fixture missing |
-| `bench/fixtures/en.wav` (`en`) | threads=4, beam=1, `--low-cpu` | — | — | — | — | — | — | BLOCKED: fixture missing |
-| `bench/fixtures/fa.wav` (`fa`) | threads=4, beam=4 (candidate default) | — | — | — | — | — | — | BLOCKED: fixture missing |
-| `bench/fixtures/fa.wav` (`fa`) | threads=4, beam=4, `--low-cpu` | — | — | — | — | — | — | BLOCKED: fixture missing |
-| `bench/fixtures/fa.wav` (`fa`) | threads=4, beam=1 | — | — | — | — | — | — | BLOCKED: fixture missing |
-| `bench/fixtures/fa.wav` (`fa`) | threads=4, beam=1, `--low-cpu` | — | — | — | — | — | — | BLOCKED: fixture missing |
+Fixtures: `bench/fixtures/en.wav` = 45.200 s, `bench/fixtures/fa.wav` = 53.580 s (16 kHz mono PCM s16le, FLEURS CC BY 4.0). Each table row is a single run; the 20-run statistics follow the table.
 
-All durations in the table are in milliseconds (`ms`), `rss_kib` in KiB.
+| Fixture (`--lang`) | Configuration | `wall_ms` | `audio_ms` | RTF | Load `load_ms` | Finalization `final_ms` | RSS `rss_kib` | Result |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `en.wav` (`en`) | threads=4, beam=4 | 19,579 | 45,200 | 0.433 | 462 | 482 | 105,572 | FAIL RTF + final |
+| `en.wav` (`en`) | threads=4, beam=4, `--low-cpu` | 13,827 | 45,200 | 0.306 | 299 | 429 | 108,804 | RTF pass, final fail |
+| `en.wav` (`en`) | threads=4, beam=1 | 19,444 | 45,200 | 0.430 | 293 | 398 | 107,812 | FAIL RTF + final |
+| `en.wav` (`en`) | threads=4, beam=1, `--low-cpu` | 13,900 | 45,200 | 0.308 | 293 | 398 | 111,472 | RTF pass, final fail |
+| `fa.wav` (`fa`) | threads=4, beam=4 | 24,258 | 53,580 | 0.453 | 295 | 109 | 97,748 | FAIL RTF |
+| `fa.wav` (`fa`) | threads=4, beam=4, `--low-cpu` | 15,972 | 53,580 | 0.298 | 299 | 108 | 106,912 | PASS |
+| `fa.wav` (`fa`) | threads=4, beam=1 | 23,012 | 53,580 | 0.429 | 294 | 101 | 103,224 | FAIL RTF |
+| `fa.wav` (`fa`) | threads=4, beam=1, `--low-cpu` | 15,859 | 53,580 | 0.296 | 296 | 101 | 105,052 | PASS |
 
-## Exact commands to run once fixtures are supplied
+20-run repeated measurement for the best candidate (`--threads 4 --beam 4 --low-cpu`), using the rank-based p95 rule in the commands section:
+
+| Fixture | Runs | `final_ms` p50 | `final_ms` p95 | RTF p50 | RTF p95 | `wall_ms` median | Gate |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `en.wav` (`en`) | 20 | 433.5 | **446** | 0.310 | 0.316 | 14,008.5 | **FAIL** final p95 ≤ 300 ms |
+| `fa.wav` (`fa`) | 20 | 109.0 | **116** | 0.299 | 0.305 | 16,025.5 | PASS |
+
+Raw per-run JSONL for those 20-run measurements was collected under `/tmp/opencode/phase0-bench/` during the session; the summary above records all measured values. Re-run the commands below to regenerate raw evidence.
+
+## Exact commands to reproduce
 
 Prerequisites:
 
