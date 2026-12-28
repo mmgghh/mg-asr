@@ -4,11 +4,14 @@
 - **English (always-on fast path): PASS.** 75-word p95 = **11.78 ms** at 2 threads
   (≤ 30 ms gate), load and inference complete with no network.
 - **Persian Horizon-Labs `punctuation-restoration-small` int8: APPROVED for Phase 4 only**
-  (optional, opt-in, asynchronous pack). 30-word p95 = **36.59 ms** at 4 threads
-  (≤ 1.5 s gate); isolated-session steady-state RSS = **467.2 MiB** (≤ 512 MiB gate).
-  **Caveat:** transient peak RSS (`VmHWM`) while loading the model is **526.5 MiB**,
-  ~14.5 MiB above 512 MiB; see "Concerns / follow-ups" below. This pack stays out of the
-  always-on v1.0 path and is not required for file/English workflows.
+  as the optional, opt-in, asynchronous Persian pack for Phase 4/v1.0 (not an always-on
+  default). 30-word p95 = **36.59 ms** at 4 threads (≤ 1.5 s gate); isolated-session
+  steady-state RSS = **467.2 MiB** (≤ 512 MiB gate). Per controller ruling, the Phase 0
+  "RSS ≤ 512 MiB" gate means steady-state resident set after load/warmup (`VmRSS` /
+  `rss_kib`), consistent with the plan's steady-state RSS convention and this benchmark's
+  field naming. **Phase 4 risk (not a Phase 0 gate failure):** transient load-time peak
+  RSS (`VmHWM`) is **526.5 MiB**; see "Concerns / follow-ups" below. The pack is not
+  required for file/English workflows.
 
 - Branch: `tinyasr-desktop-plan`; base revision before Task 0.4: `ceb3845`
   (`ceb384584862f4a5ad72014fca22913327778393`).
@@ -149,40 +152,56 @@ Raw JSON (`unshare -rn`, isolated 4-thread session, no network namespace):
 ```
 
 Gate: **PASS on latency and steady-state RSS** — 30-word p95 36.59 ms ≤ 1.5 s at 4 threads;
-isolated-session RSS 478,400 KiB (467.2 MiB) ≤ 512 MiB (524,288 KiB); 100-word p95
-102.32 ms; load ~2.1 s; no network required. Adding a 4th thread does not materially
-speed up inference on this 30-word input (35.9 vs 36.6 ms), so Phase 4 should keep
-2 threads as a sensible default unless later measurements show otherwise.
+isolated-session steady-state RSS (`VmRSS`) 478,400 KiB (467.2 MiB) ≤ 512 MiB
+(524,288 KiB); 100-word p95 102.32 ms; load ~2.1 s; no network required. Transient
+load-time peak `VmHWM` is 539,116 KiB (526.5 MiB), recorded as a Phase 4 risk rather
+than a Phase 0 gate failure. Adding a 4th thread does not materially speed up inference
+on this 30-word input (35.9 vs 36.6 ms), so Phase 4 should keep 2 threads as a sensible
+default unless later measurements show otherwise.
 
 ## 5. Gate decision and follow-ups
 
 - **English pack approved for the always-on fast path** (Apache-2.0, int8, 47 MiB RSS,
   11.8 ms p95 for 75 words). It satisfies the load-without-network and latency gates.
-- **Persian Horizon-Labs pack APPROVED for Phase 4 only**, as an optional, opt-in,
-  asynchronous data package (never part of the always-on v1.0 default). It meets the
-  latency gate by a wide margin and its steady-state RSS (467.2 MiB) is below 512 MiB.
+- **Persian Horizon-Labs pack APPROVED for Phase 4 only**, as the optional, opt-in,
+  asynchronous Persian data package for Phase 4/v1.0 (not an always-on default; Persian
+  punctuation remains disabled by default and runs only asynchronously when enabled). It
+  meets the latency gate by a wide margin and its steady-state RSS (467.2 MiB) is below
+  512 MiB. The Phase 0 RSS gate is steady-state `VmRSS`/`rss_kib` after load/warmup; the
+  transient load-time peak `VmHWM` of 526.5 MiB is a Phase 4 risk, not a Phase 0 gate
+  failure.
 - **Concerns / follow-ups:**
-  1. The transient load-time peak RSS (`VmHWM`) reaches 526.5 MiB on this host, about
-     14.5 MiB over the 512 MiB gate, although steady-state RSS after load/warmup is
-     467.2 MiB. Task 4.2 must verify whole-application peak RSS for a session with the
-     Persian pack loaded (including the English pack if co-resident) and either keep
-     the pack under the memory budget or optimize/limit loading before shipping it.
-     If Phase 4 cannot demonstrate ≤ 512 MiB in the real application, exclude the pack
-     from v1.0 per the Task 0.4 gate.
+  1. **Phase 4 memory risk (not a Phase 0 gate failure):** transient load-time peak RSS
+     (`VmHWM`) reaches 526.5 MiB on this host even though steady-state RSS after
+     load/warmup is 467.2 MiB. Task 4.2 must measure the Persian pack's attributable
+     incremental steady-state and peak RSS against a realistic whole-app budget (baseline
+     app + pack), rather than requiring an impossible whole-app peak ≤ 512 MiB. If the
+     pack's incremental memory cannot be bounded within that realistic budget, exclude
+     the pack from v1.0.
   2. The Persian spike uses a per-token argmax + end-of-token reconstruction to exercise
      insert-only timing; Task 4.2 must port the exact reference post-processing and
      validate against the raw/expected corpus. The benchmark guard already verifies
-     that stripping inserted marks reproduces the original words.
+     that stripping inserted marks reproduces the original words. The corpus `expected`
+     values model only deterministic normalization plus insert-only punctuation (Persian)
+     and punctuation/casing/`tidy_english` (English); they never expect punctuation-layer
+     output to merge/split words, insert ZWNJ, or add tanween/diacritics.
 
 ## 6. Fixture corpus and tests
 
 - `bench/fixtures/postproc/en.jsonl`: 25 cases covering `numbers`, `negation`,
-  `mixed-latin`, and `protected-names`.
+  `mixed-latin`, and `protected-names`. `expected` reflects only insert-only
+  punctuation plus English casing/`tidy_english`; protected names carry their proper
+  casing in `raw` so the corpus does not require brand-specific recasing.
 - `bench/fixtures/postproc/fa.jsonl`: 28 cases covering `numbers`, `negation`, `zwnj`
-  (each raw includes U+200C), `colloquial`, `mixed-latin`, and `protected-names`.
+  (each raw includes U+200C and `expected` preserves it), `colloquial`, `mixed-latin`
+  (raw includes real ASCII Latin terms such as PDF, Android, Python/GitHub, Linux/Docker),
+  and `protected-names` (Latin protected names preserved). `expected` reflects only
+  deterministic normalization plus insert-only punctuation; ZWNJ and colloquial forms are
+  input categories preserved in the word sequence, not generated by the punctuation layer.
 - `cargo test -p mg-asr-post --test postproc_corpus`: 3 tests pass (unique ids across
-  both languages, schema parse, required category coverage; malformed JSON or duplicate
-  ids fail the test).
+  both languages, schema parse, required category coverage, non-empty `expected`, word
+  preservation with no ZWNJ/diacritic additions, ASCII Latin terms in mixed-latin, and
+  malformed JSON/duplicate-id failure checks).
 - Temporary text files used for early measurements (`en.txt`/`fa.txt`) were removed from
   the repository; measurements use text generated from the committed JSONL fixtures as
   shown in §3.

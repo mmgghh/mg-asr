@@ -1,11 +1,19 @@
 //! Regression corpus schema and coverage checks for the post-processing
 //! punctuation fixtures.
 //!
-//! The corpus is the authoritative raw/expected source for the English and
-//! Persian post-processing paths. These tests enforce the schema every
-//! fixture line must satisfy (`id`, `language`, `raw`; optional `category` and
-//! `expected`) and the required category coverage, so a malformed or
-//! under-covered corpus fails before any downstream regression can rely on it.
+//! `expected` models only the defined insert-only post-processing layers:
+//!
+//! * English: punctuation insertion plus casing and `tidy_english` whitespace/
+//!   sentence-start/terminal-punctuation cleanup.
+//! * Persian: deterministic normalization (whitespace/punctuation spacing and
+//!   character unification) plus optional insert-only punctuation.
+//!
+//! No case may merge or split words, insert ZWNJ, or add diacritics/tanween:
+//! those are not behaviors of the punctuation layer. ZWNJ and colloquial input
+//! forms are covered by `raw` and must be preserved in `expected`. This corpus
+//! is authoritative only for the defined insert-only punctuation/casing/tidy
+//! layers; normalization-only expectations (for example Arabic-to-Persian
+//! character unification) belong in the Task 1.5 normalization tests.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -19,8 +27,6 @@ struct CorpusLine {
     raw: String,
     #[serde(default)]
     category: String,
-    #[serde(default)]
-    #[allow(dead_code)]
     expected: String,
 }
 
@@ -56,6 +62,73 @@ fn categories(lines: &[CorpusLine]) -> BTreeSet<&str> {
         .collect()
 }
 
+/// Punctuation marks the post-processing layers may insert (or normalize the
+/// spacing around). Kept here so the word-preservation check ignores only
+/// punctuation and still catches hyphenation/word merging.
+fn is_punctuation(c: char) -> bool {
+    matches!(c, '.' | ',' | '?' | '!' | ':' | ';' | '،' | '؛' | '؟' | '-')
+}
+
+fn normalized_words(text: &str) -> Vec<String> {
+    text.chars()
+        .filter(|c| !is_punctuation(*c))
+        .collect::<String>()
+        .split_whitespace()
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+fn has_ascii_latin(text: &str) -> bool {
+    text.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+fn diacritic_count(text: &str) -> usize {
+    text.chars()
+        .filter(|c| matches!(*c, '\u{064B}'..='\u{065F}' | '\u{0670}'))
+        .count()
+}
+
+fn validate_common(lines: &[CorpusLine], language: &str) {
+    for line in lines {
+        assert_eq!(
+            line.language, language,
+            "unexpected language for {}",
+            line.id
+        );
+        assert!(!line.raw.is_empty(), "empty raw for {}", line.id);
+        assert!(!line.expected.is_empty(), "empty expected for {}", line.id);
+        assert_eq!(
+            normalized_words(&line.raw),
+            normalized_words(&line.expected),
+            "expected for {} must preserve words (punctuation/casing only)",
+            line.id
+        );
+        assert_eq!(
+            line.raw.matches('\u{200C}').count(),
+            line.expected.matches('\u{200C}').count(),
+            "expected for {} must not add or remove ZWNJ",
+            line.id
+        );
+        assert!(
+            diacritic_count(&line.expected) <= diacritic_count(&line.raw),
+            "expected for {} must not add diacritics/tanween",
+            line.id
+        );
+        if line.category == "mixed-latin" {
+            assert!(
+                has_ascii_latin(&line.raw),
+                "mixed-latin raw for {} has no ASCII Latin term",
+                line.id
+            );
+            assert!(
+                has_ascii_latin(&line.expected),
+                "mixed-latin expected for {} has no ASCII Latin term",
+                line.id
+            );
+        }
+    }
+}
+
 #[test]
 fn english_corpus_parses_and_is_unique() {
     let lines = load("en.jsonl");
@@ -64,12 +137,11 @@ fn english_corpus_parses_and_is_unique() {
         "en corpus must have >= 20 cases, got {}",
         lines.len()
     );
+    validate_common(&lines, "en");
 
     let mut ids = BTreeSet::new();
     for line in &lines {
         assert!(!line.id.is_empty(), "empty id in en corpus");
-        assert_eq!(line.language, "en", "unexpected language for {}", line.id);
-        assert!(!line.raw.is_empty(), "empty raw for {}", line.id);
         assert!(
             ids.insert(line.id.clone()),
             "duplicate id {} in en corpus",
@@ -78,7 +150,7 @@ fn english_corpus_parses_and_is_unique() {
     }
 
     let cats = categories(&lines);
-    for required in ["numbers", "negation", "protected-names"] {
+    for required in ["numbers", "negation", "mixed-latin", "protected-names"] {
         assert!(
             cats.contains(required),
             "en corpus missing required category {required}; got {cats:?}"
@@ -94,12 +166,11 @@ fn persian_corpus_parses_and_is_unique() {
         "fa corpus must have >= 20 cases, got {}",
         lines.len()
     );
+    validate_common(&lines, "fa");
 
     let mut ids = BTreeSet::new();
     for line in &lines {
         assert!(!line.id.is_empty(), "empty id in fa corpus");
-        assert_eq!(line.language, "fa", "unexpected language for {}", line.id);
-        assert!(!line.raw.is_empty(), "empty raw for {}", line.id);
         assert!(
             ids.insert(line.id.clone()),
             "duplicate id {} in fa corpus",
