@@ -1,4 +1,0 @@
-[net]
-# Use the git CLI for git dependencies: Cargo's default libgit2 transport can
-# stall behind HTTP proxies, whereas git handles proxy configuration reliably.
-git-fetch-with-cli = true
