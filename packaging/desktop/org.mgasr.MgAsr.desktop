@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=mg-asr
+GenericName=Speech Recognition
+Comment=Desktop speech recognition for English and Persian
+Exec=/usr/bin/mg-asr tui
+Terminal=true
+StartupWMClass=mg-asr
+StartupNotify=false
+Icon=audio-input-microphone
+Categories=AudioVideo;Audio;
+Keywords=speech;dictation;voice;transcription;asr;
