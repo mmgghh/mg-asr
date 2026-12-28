@@ -1,0 +1,10 @@
+[package]
+name = "mg-asr-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ASR backend abstraction, actor worker, and pinned TinyASR native/child backends."
+
+[dependencies]
+tinyasr.workspace = true

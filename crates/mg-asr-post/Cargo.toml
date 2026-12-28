@@ -1,0 +1,7 @@
+[package]
+name = "mg-asr-post"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Deterministic text normalization, insert-only punctuation adapters, and rewrite guards."

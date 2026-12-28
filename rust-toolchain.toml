@@ -1,0 +1,7 @@
+[toolchain]
+# Workspace crates declare MSRV 1.85 (rust-version = "1.85", resolver = "3"),
+# but pinned upstream tinyasr at 39021c5 uses x86 AVX-512 intrinsics/target
+# features (stabilized in Rust 1.89) and safe #[target_feature] fns (Rust 1.86),
+# so compiling the native backend requires a >= 1.89 toolchain on x86_64.
+channel = "1.89.0"
+components = ["rustfmt", "clippy"]
