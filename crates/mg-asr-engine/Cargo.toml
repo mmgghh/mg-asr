@@ -8,3 +8,6 @@ description = "ASR backend abstraction, actor worker, and pinned TinyASR native/
 
 [dependencies]
 tinyasr.workspace = true
+mg-asr-core.workspace = true
+thiserror.workspace = true
+crossbeam-channel.workspace = true
