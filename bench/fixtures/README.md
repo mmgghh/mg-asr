@@ -20,6 +20,23 @@ Format notes:
   rates are all converted before reaching the engine.
 - Engine input always obeys the global constraint: 16 kHz mono `f32` samples in `[-1, 1]`.
 
+## Current local fixtures and attribution
+
+The local `en.wav` and `fa.wav` fixtures are **not committed** (they are
+git-ignored); they were assembled on 2026-12-29 from clips in the Google FLEURS
+`dev` split, dataset `https://huggingface.co/datasets/google/fleurs`, licensed
+under Creative Commons Attribution 4.0 International (CC BY 4.0,
+`https://creativecommons.org/licenses/by/4.0/`).
+
+| Local file | Source clips (FLEURS `dev` IDs, concatenated in order) | Resulting format |
+|---|---|---|
+| `bench/fixtures/en.wav` | `10035998729701048400`, `10290896634244679159`, `10305808618795196942`, `10312254140358477897` | 45.20 s, 16 kHz mono `pcm_s16le` WAV |
+| `bench/fixtures/fa.wav` | `10248965733383306597`, `10390625538063002675` | 53.58 s, 16 kHz mono `pcm_s16le` WAV |
+
+These binaries remain uncommitted and must be replaced or updated if the
+license or reproduction requirements change (for example, if attribution needs
+to be shipped alongside the audio or FLEURS terms change).
+
 ## Model files (outside `bench/fixtures/`)
 
 The harness loads `en-fa.tzf` and `silero_vad.onnx` from `$MG_ASR_MODEL_DIR` when set,
