@@ -6,3 +6,4 @@
 *.tzf.gz
 *.onnx
 *.tpar
+bench/fixtures/*.wav
