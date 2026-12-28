@@ -1213,6 +1213,9 @@ dependencies = [
 [[package]]
 name = "mg-asr-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "mg-asr-desktop"

@@ -5,3 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Shared contracts for mg-asr (language, transcript reducer, settings, paths, export schema, client traits)."
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
