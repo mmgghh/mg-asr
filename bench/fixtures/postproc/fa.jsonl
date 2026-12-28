@@ -1,0 +1,28 @@
+{"id":"fa-001","language":"fa","category":"numbers","raw":"قیمت این کتاب چهل و پنج هزار تومان است","expected":"قیمت این کتاب چهل و پنج هزار تومان است."}
+{"id":"fa-002","language":"fa","category":"numbers","raw":"در سال هزار و سیصد و نود و هشت به دنیا آمد","expected":"در سال هزار و سیصد و نود و هشت به دنیا آمد."}
+{"id":"fa-003","language":"fa","category":"numbers","raw":"شماره تماس من صفر نه صد و دوازده است","expected":"شماره تماس من صفر نه صد و دوازده است."}
+{"id":"fa-004","language":"fa","category":"numbers","raw":"جلسه ساعت ده و نیم صبح شروع می‌شود","expected":"جلسه ساعت ده و نیم صبح شروع می‌شود."}
+{"id":"fa-005","language":"fa","category":"numbers","raw":"سه تا سیب و دو تا پرتقال خریدم","expected":"سه تا سیب و دو تا پرتقال خریدم."}
+{"id":"fa-006","language":"fa","category":"numbers","raw":"امروز بیست و پنج درجه بالای صفر است","expected":"امروز بیست و پنج درجه بالای صفر است."}
+{"id":"fa-007","language":"fa","category":"negation","raw":"من نمی‌خواهم به فروشگاه بروم","expected":"من نمی‌خواهم به فروشگاه بروم."}
+{"id":"fa-008","language":"fa","category":"negation","raw":"هیچ شیری در یخچال نمانده است","expected":"هیچ شیری در یخچال نمانده است."}
+{"id":"fa-009","language":"fa","category":"negation","raw":"او هرگز گزارش را تمام نکرد","expected":"او هرگز گزارش را تمام نکرد."}
+{"id":"fa-010","language":"fa","category":"negation","raw":"آدرس را به خاطر نمی‌آورم","expected":"آدرس را به خاطر نمی‌آورم."}
+{"id":"fa-011","language":"fa","category":"negation","raw":"این چیزی نیست که من می‌گفتم","expected":"این چیزی نیست که من می‌گفتم."}
+{"id":"fa-012","language":"fa","category":"negation","raw":"هیچ‌کس به مهمانی نیامد","expected":"هیچ‌کس به مهمانی نیامد."}
+{"id":"fa-013","language":"fa","category":"zwnj","raw":"می‌روم به کتابخانه و کتاب می‌خوانم","expected":"می‌روم به کتابخانه و کتاب می‌خوانم."}
+{"id":"fa-014","language":"fa","category":"zwnj","raw":"خانه‌ها و ماشین‌ها در خیابان دیده می‌شوند","expected":"خانه‌ها و ماشین‌ها در خیابان دیده می‌شوند."}
+{"id":"fa-015","language":"fa","category":"zwnj","raw":"نمی‌دانم که چه باید بکنم","expected":"نمی‌دانم که چه باید بکنم."}
+{"id":"fa-016","language":"fa","category":"zwnj","raw":"دانشگاه‌های ایران معتبر هستند","expected":"دانشگاه‌های ایران معتبر هستند."}
+{"id":"fa-017","language":"fa","category":"colloquial","raw":"آقا من اصلا حوصله ندارم برم بیرون","expected":"آقا من اصلاً حوصله ندارم برم بیرون."}
+{"id":"fa-018","language":"fa","category":"colloquial","raw":"چطوری امشب میای خونه ما","expected":"چطوری؟ امشب میای خونه ما."}
+{"id":"fa-019","language":"fa","category":"colloquial","raw":"بابا این چیه دیگه خسته شدم","expected":"بابا این چیه دیگه؟ خسته شدم."}
+{"id":"fa-020","language":"fa","category":"colloquial","raw":"میشه لطفا یکم آرومتر صحبت کنی","expected":"میشه لطفاً یکم آرومتر صحبت کنی؟"}
+{"id":"fa-021","language":"fa","category":"mixed-latin","raw":"فایل پی دی اف را در مرورگر باز کن","expected":"فایل پی‌دی‌اف را در مرورگر باز کن."}
+{"id":"fa-022","language":"fa","category":"mixed-latin","raw":"اپلیکیشن اندروید را روی گوشی نصب کردم","expected":"اپلیکیشن اندروید را روی گوشی نصب کردم."}
+{"id":"fa-023","language":"fa","category":"mixed-latin","raw":"کد پایتون را در گیت هاب گذاشتم","expected":"کد پایتون را در گیت‌هاب گذاشتم."}
+{"id":"fa-024","language":"fa","category":"mixed-latin","raw":"سرور با لینوکس و داکر راه اندازی شد","expected":"سرور با لینوکس و داکر راه‌اندازی شد."}
+{"id":"fa-025","language":"fa","category":"protected-names","raw":"جلسه درباره پروژه تینی اس آر است","expected":"جلسه درباره پروژه تینی‌اس‌آر است."}
+{"id":"fa-026","language":"fa","category":"protected-names","raw":"من با اوپن ای آی و دیپ سیک کار می‌کنم","expected":"من با اوپن‌ای‌آی و دیپ‌سیک کار می‌کنم."}
+{"id":"fa-027","language":"fa","category":"protected-names","raw":"او در گوگل در مانتین ویو کار می‌کند","expected":"او در گوگل در مانتین‌ویو کار می‌کند."}
+{"id":"fa-028","language":"fa","category":"protected-names","raw":"آیفون و مک بوک هر دو گران هستند","expected":"آیفون و مک‌بوک هر دو گران هستند."}

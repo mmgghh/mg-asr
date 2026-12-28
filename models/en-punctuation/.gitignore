@@ -1,0 +1,6 @@
+# Model binaries are fetched and SHA-256-verified by packaging tooling; never
+# commit them. Only the manifest and README are tracked.
+*.onnx
+bpe.vocab
+*.tar.bz2
+*.tar.gz

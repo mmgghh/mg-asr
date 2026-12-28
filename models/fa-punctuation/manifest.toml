@@ -1,0 +1,58 @@
+# Persian insert-only punctuation pack (optional, opt-in, asynchronous).
+#
+# This manifest is the acquisition record used by the packaging tooling to
+# fetch and verify the model files. The binaries are never committed to git;
+# they are downloaded and SHA-256-verified at package build time. Runtime
+# loads these files only from local disk (no network).
+
+[package]
+name = "fa-punctuation"
+language = "fa"
+role = "optional insert-only punctuation (opt-in, asynchronous)"
+license = "Apache-2.0"
+license-note = """
+Model weights are Horizon-Labs/punctuation-restoration-small (mmBERT-small /
+ModernBERT token classification, Apache-2.0; base model
+jhu-clsp/mmBERT-small, Apache-2.0), int8 ONNX export (`model_quantized.onnx`).
+License verified from the Hugging Face model card on 2026-12-29.
+"""
+
+# id2label from the upstream config.json. The runtime derives labels.json from
+# this table (Task 4.2 expects a `labels.json` beside `model.onnx`).
+[labels]
+"0" = "0"
+"1" = "."
+"2" = ","
+"3" = "?"
+"4" = "-"
+"5" = ":"
+
+# Task 4.2 consumes the Persian model directory as: model.onnx,
+# tokenizer.json, labels.json, manifest.toml. The ONNX graph inputs are
+# `input_ids` (int64 [batch, seq]) and `attention_mask` (int64 [batch, seq]);
+# the output is `logits` (float32 [batch, seq, 6]). Inference prepends the
+# CLS token and appends the SEP token (both id 1 per config.json).
+
+[[files]]
+name = "model.onnx"
+url = "https://huggingface.co/Horizon-Labs/punctuation-restoration-small/resolve/main/onnx/model_quantized.onnx"
+sha256 = "5679870be92c7fa47c9be9b2872fac389ef28d43d2c33f35e1315b93a82f4ace"
+bytes = 268414381
+required = true
+note = "Int8 ONNX export; fetched as model_quantized.onnx and stored as model.onnx."
+
+[[files]]
+name = "tokenizer.json"
+url = "https://huggingface.co/Horizon-Labs/punctuation-restoration-small/resolve/main/tokenizer.json"
+sha256 = "f34b44a6dc8a0eef651bfa10e8325057530152606a69d9c3b6ae02efb1558f0a"
+bytes = 34363286
+required = true
+note = "ModernBERT BPE tokenizer."
+
+[[files]]
+name = "config.json"
+url = "https://huggingface.co/Horizon-Labs/punctuation-restoration-small/resolve/main/config.json"
+sha256 = "f457c77954f0720ff2c0624b92714fb551bd19c42fba0625ee7af1740df49e05"
+bytes = 2110
+required = false
+note = "Upstream model config (source of id2label and token ids); informational."

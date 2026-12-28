@@ -1,0 +1,45 @@
+# English insert-only punctuation + casing pack (fast, always-on path).
+#
+# This manifest is the acquisition record used by the packaging tooling to
+# fetch and verify the model files. The binaries themselves are never
+# committed to git; they are downloaded and SHA-256-verified at package build
+# time. Runtime loads these files only from local disk (no network).
+
+[package]
+name = "en-punctuation"
+language = "en"
+role = "fast insert-only punctuation and casing (always-on)"
+license = "Apache-2.0"
+license-note = """
+Model weights are the Edge-Punct-Casing CNN-BiLSTM model (Apache-2.0) as
+redistributed by the sherpa-onnx project (Apache-2.0). See README.md for
+attribution and acquisition notes.
+"""
+
+[source]
+kind = "tar.bz2"
+url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-online-punct-en-2024-08-06.tar.bz2"
+sha256 = "9f5e5a72c7d2829635bd074fce92b6bbd5b78da8a52e7ad8ed1be933f366b99d"
+bytes = 30667839
+# The archive contains a top-level directory
+# `sherpa-onnx-online-punct-en-2024-08-06/` with the files below.
+
+[[files]]
+name = "model.int8.onnx"
+archive-path = "sherpa-onnx-online-punct-en-2024-08-06/model.int8.onnx"
+sha256 = "9d611f445fe4a46186080fe161be6059d87d72eb88d3a8cb00c1a06e83a6067e"
+bytes = 7490500
+required = true
+note = "Int8 ONNX model consumed by sherpa-onnx OnlinePunctuation (cnn_bilstm)."
+
+[[files]]
+name = "bpe.vocab"
+archive-path = "sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab"
+sha256 = "e118b7ad88c54db562517df49e1cffd4836d166c34fb190fd311d7f34eb238f5"
+bytes = 149430
+required = true
+note = "BPE vocabulary consumed by sherpa-onnx OnlinePunctuation (bpe_vocab)."
+
+# The archive also ships an fp32 `model.onnx` (sha256
+# 0d777c5f0c9c42ebd5f706715311388882a1cd381b24b997c3abcd853fbf5cf4); the
+# default path uses only the int8 model, so it is not extracted.

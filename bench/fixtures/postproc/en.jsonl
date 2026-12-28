@@ -1,0 +1,25 @@
+{"id":"en-001","language":"en","category":"numbers","raw":"the price is forty two dollars and ninety nine cents","expected":"The price is forty-two dollars and ninety-nine cents."}
+{"id":"en-002","language":"en","category":"numbers","raw":"there were three hundred people at the event","expected":"There were three hundred people at the event."}
+{"id":"en-003","language":"en","category":"numbers","raw":"my phone number is five five five oh one two three four","expected":"My phone number is five five five oh one two three four."}
+{"id":"en-004","language":"en","category":"numbers","raw":"the meeting starts at ten thirty in the morning","expected":"The meeting starts at ten thirty in the morning."}
+{"id":"en-005","language":"en","category":"numbers","raw":"she bought two apples three bananas and one mango","expected":"She bought two apples, three bananas, and one mango."}
+{"id":"en-006","language":"en","category":"numbers","raw":"the temperature dropped to minus five degrees last night","expected":"The temperature dropped to minus five degrees last night."}
+{"id":"en-007","language":"en","category":"numbers","raw":"we need twenty four volunteers by monday","expected":"We need twenty-four volunteers by Monday."}
+{"id":"en-008","language":"en","category":"numbers","raw":"the recipe calls for two cups of flour and one cup of sugar","expected":"The recipe calls for two cups of flour and one cup of sugar."}
+{"id":"en-009","language":"en","category":"negation","raw":"i do not want to go to the store","expected":"I do not want to go to the store."}
+{"id":"en-010","language":"en","category":"negation","raw":"there is no milk left in the fridge","expected":"There is no milk left in the fridge."}
+{"id":"en-011","language":"en","category":"negation","raw":"he never finished the report","expected":"He never finished the report."}
+{"id":"en-012","language":"en","category":"negation","raw":"i cannot remember the address","expected":"I cannot remember the address."}
+{"id":"en-013","language":"en","category":"negation","raw":"that is not what i meant","expected":"That is not what I meant."}
+{"id":"en-014","language":"en","category":"negation","raw":"nobody came to the party yesterday","expected":"Nobody came to the party yesterday."}
+{"id":"en-015","language":"en","category":"negation","raw":"i have not seen that movie yet","expected":"I have not seen that movie yet."}
+{"id":"en-016","language":"en","category":"negation","raw":"we will not ship until friday","expected":"We will not ship until Friday."}
+{"id":"en-017","language":"en","category":"protected-names","raw":"i use openai and deepseek for my research","expected":"I use OpenAI and DeepSeek for my research."}
+{"id":"en-018","language":"en","category":"protected-names","raw":"the meeting is about the tinyasr project","expected":"The meeting is about the TinyASR project."}
+{"id":"en-019","language":"en","category":"protected-names","raw":"we deployed the service on debian linux","expected":"We deployed the service on Debian Linux."}
+{"id":"en-020","language":"en","category":"protected-names","raw":"she works at google in mountain view","expected":"She works at Google in Mountain View."}
+{"id":"en-021","language":"en","category":"protected-names","raw":"the iphone and the macbook are both expensive","expected":"The iPhone and the MacBook are both expensive."}
+{"id":"en-022","language":"en","category":"protected-names","raw":"he installed ubuntu on his laptop","expected":"He installed Ubuntu on his laptop."}
+{"id":"en-023","language":"en","category":"protected-names","raw":"the new version of rust was released this month","expected":"The new version of Rust was released this month."}
+{"id":"en-024","language":"en","category":"mixed-latin","raw":"please open the pdf file in the browser","expected":"Please open the PDF file in the browser."}
+{"id":"en-025","language":"en","category":"mixed-latin","raw":"the server runs docker on a linux kernel","expected":"The server runs Docker on a Linux kernel."}

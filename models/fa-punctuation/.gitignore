@@ -1,0 +1,6 @@
+# Model binaries and downloaded assets are fetched and SHA-256-verified by
+# packaging tooling; never commit them. Only the manifest is tracked.
+*.onnx
+tokenizer.json
+config.json
+labels.json
