@@ -5,3 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Ratatui terminal UI drawing and pure UI state transitions."
+
+[dependencies]
+mg-asr-core.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+crossbeam-channel.workspace = true

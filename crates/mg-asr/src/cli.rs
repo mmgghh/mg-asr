@@ -63,11 +63,19 @@ pub struct FileArgs {
     pub low_cpu: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Args, Default)]
 pub struct TuiArgs {
     /// Run TUI standalone without attaching to a daemon.
     #[arg(long)]
     pub embedded: bool,
+
+    /// Initial session language for embedded TUI (`--lang en|fa`).
+    #[arg(long, value_enum, value_name = "en|fa")]
+    pub lang: Option<LanguageArg>,
+
+    /// Recognition backend for embedded TUI (overrides MG_ASR_BACKEND; default native).
+    #[arg(long, value_enum)]
+    pub backend: Option<BackendArg>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

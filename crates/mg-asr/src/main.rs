@@ -29,9 +29,9 @@ fn install_panic_hook() {
 
 fn run_command(command: Option<Commands>) -> Result<(), String> {
     match command {
-        None => tui_cmd::run(false),
+        None => tui_cmd::run(&cli::TuiArgs::default()),
         Some(Commands::File(args)) => file_cmd::run(&args),
-        Some(Commands::Tui(args)) => tui_cmd::run(args.embedded),
+        Some(Commands::Tui(args)) => tui_cmd::run(&args),
     }
 }
 

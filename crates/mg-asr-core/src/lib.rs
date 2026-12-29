@@ -1,6 +1,7 @@
 //! Shared contracts for mg-asr (language, transcript reducer, settings, paths, export schema, client traits).
 
 pub mod client;
+pub mod clipboard;
 pub mod export;
 pub mod input;
 pub mod language;
@@ -10,6 +11,7 @@ pub mod settings;
 pub mod transcript;
 
 pub use client::{ClientError, TuiClient};
+pub use clipboard::ClipboardSink;
 pub use export::{
     EXPORT_VERSION, ExportDocument, ExportPostprocessing, ExportRaw, ExportSegment, ExportSource,
 };

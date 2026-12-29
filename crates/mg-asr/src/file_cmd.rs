@@ -101,7 +101,7 @@ fn format_audio_error(err: &AudioError) -> String {
     }
 }
 
-fn backend_env_value() -> Result<Option<String>, String> {
+pub(crate) fn backend_env_value() -> Result<Option<String>, String> {
     match env::var("MG_ASR_BACKEND") {
         Ok(value) => Ok(Some(value)),
         Err(env::VarError::NotPresent) => Ok(None),
@@ -136,7 +136,7 @@ fn english_punct_dir() -> Option<PathBuf> {
 
 /// Load the English punctuator once per command, or return None on absent/failed pack
 /// so PostprocPipeline normalizes and records `en_punctuator_unavailable`.
-fn load_english_punctuator(threads: u16) -> Option<Arc<dyn Punctuator>> {
+pub(crate) fn load_english_punctuator(threads: u16) -> Option<Arc<dyn Punctuator>> {
     let dir = english_punct_dir()?;
     let punct = EnglishPunctuator::load(&dir, threads.max(1)).ok()?;
     Some(Arc::new(punct) as Arc<dyn Punctuator>)
