@@ -296,7 +296,7 @@ fn render_footer(frame: &mut Frame<'_>, rect: Rect, app: &AppState) {
         }
         row1_spans.push(Span::styled("q: Quit".to_owned(), on));
 
-        // Insert settings hints on the left for Idle so l/i/p are discoverable.
+        // Insert settings hints on the left for Idle so l/i/p/f are discoverable.
         if app.is_idle() {
             let mut prefix = vec![
                 Span::styled("l: lang", key_style(avail.language)),
@@ -304,6 +304,8 @@ fn render_footer(frame: &mut Frame<'_>, rect: Rect, app: &AppState) {
                 Span::styled("i: input", key_style(avail.input)),
                 Span::raw("  "),
                 Span::styled("p: postproc", key_style(avail.postproc)),
+                Span::raw("  "),
+                Span::styled("f: fa punct", key_style(app.persian_punct_available)),
                 Span::raw(" | "),
             ];
             prefix.append(&mut row1_spans);
@@ -343,6 +345,15 @@ fn render_settings_overlay(frame: &mut Frame<'_>, area: Rect, app: &AppState) {
 
     let lang = language_name(app.effective_language());
     let postproc = on_off(app.effective_postproc().enabled);
+    let persian_label = if app.persian_punct_available {
+        format!(
+            "{} ({})",
+            app.model_status.persian_punct,
+            on_off(app.effective_postproc().persian_punctuation)
+        )
+    } else {
+        app.model_status.persian_punct.clone()
+    };
 
     let mut lines: Vec<Line<'static>> = vec![
         Line::from(format!("Language: {lang}    Post-processing: {postproc}")),
@@ -355,10 +366,7 @@ fn render_settings_overlay(frame: &mut Frame<'_>, area: Rect, app: &AppState) {
             "  English punctuation: {}",
             app.model_status.english_punct
         )),
-        Line::from(format!(
-            "  Persian punctuation: {}",
-            app.model_status.persian_punct
-        )),
+        Line::from(format!("  Persian punctuation: {persian_label}")),
         Line::default(),
         Line::styled(
             "Auto-paste sends Ctrl+V to the focused window (including a terminal).".to_owned(),

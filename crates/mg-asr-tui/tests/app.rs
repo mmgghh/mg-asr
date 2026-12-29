@@ -294,7 +294,7 @@ fn tab_switches_raw_and_processed_in_transcript_pane_only() {
 
 #[test]
 fn locked_keys_during_listening_show_hint_and_make_no_client_calls() {
-    for ch in ['p', 'l', 'i'] {
+    for ch in ['p', 'l', 'i', 'f'] {
         let client = FakeClient::default();
         client.set_list_inputs(Ok(vec![device("mic1", "Mic One", true)]));
         let mut app = AppState::new();
@@ -349,7 +349,7 @@ fn locked_keys_during_finishing_also_make_no_client_calls() {
         postproc: PostprocSettings::default(),
         ..SessionSnapshot::default()
     });
-    for ch in ['p', 'l', 'i'] {
+    for ch in ['p', 'l', 'i', 'f'] {
         app.handle_key(key(ch), &client);
     }
     assert!(client.calls().is_empty());
@@ -1066,4 +1066,68 @@ fn settings_overlay_system_audio_default_available_when_inventory_empty_or_fails
     assert_eq!(overlay_selected(&app), 1);
     app.handle_key(plain(KeyCode::Enter), &client);
     assert_eq!(app.input, InputSource::SystemOutput { sink: None });
+}
+
+#[test]
+fn persian_punctuation_toggle_gates_on_pack_and_applies_to_next_start() {
+    let client = FakeClient::default();
+    let mut app = AppState::new();
+    assert!(
+        !app.postproc.persian_punctuation,
+        "Persian punctuation must default off"
+    );
+    assert!(!app.persian_punct_available);
+
+    // Absent pack: toggle is locked with the exact hint text and never enables.
+    app.model_status.persian_punct = "not installed".to_owned();
+    app.handle_key(key('f'), &client);
+    assert!(!app.postproc.persian_punctuation);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Persian punctuation pack not installed")
+    );
+    assert_eq!(app.status_kind, StatusKind::Locked);
+    assert!(client.calls().is_empty());
+
+    // Pack available: toggling updates the draft for the next Start and is shown.
+    app.persian_punct_available = true;
+    app.model_status.persian_punct = "available (fa-horizon-punct-small-int8)".to_owned();
+    app.handle_key(key('f'), &client);
+    assert!(app.postproc.persian_punctuation);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Persian punctuation On")
+    );
+    assert_eq!(app.status_kind, StatusKind::Info);
+    assert!(
+        client.calls().is_empty(),
+        "toggle only sends settings at Start"
+    );
+
+    app.handle_key(key('i'), &client);
+    let overlay = screen_text(&render_to_terminal(&app, 100, 30));
+    assert!(
+        overlay.contains("Persian punctuation") && overlay.contains("(On)"),
+        "settings overlay should show enabled Persian punctuation: {overlay}"
+    );
+    app.handle_key(plain(KeyCode::Esc), &client);
+    assert_eq!(app.overlay, Overlay::None);
+
+    app.handle_key(ctrl('r'), &client);
+    let requests = client.start_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].postproc.persian_punctuation);
+    assert_eq!(client.count("start"), 1);
+
+    // Toggle back off for the next session.
+    app.apply_snapshot(SessionSnapshot {
+        phase: SessionPhase::Idle,
+        ..SessionSnapshot::default()
+    });
+    app.handle_key(key('f'), &client);
+    assert!(!app.postproc.persian_punctuation);
+    app.handle_key(ctrl('r'), &client);
+    let requests = client.start_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[1].postproc.persian_punctuation);
 }

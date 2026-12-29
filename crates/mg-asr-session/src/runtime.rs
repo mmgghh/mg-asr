@@ -17,6 +17,7 @@
 //!   event batch, two per newly finalized segment (raw-first + processed), plus
 //!   phase transition snapshots. Unchanged partials emit nothing.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -24,18 +25,24 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, never, select, unbounded};
 use mg_asr_audio::{AudioError, AudioEvent, CaptureHandle, spawn_capture};
 use mg_asr_core::{
-    AsrEvent, FinalizedSegment, InputSource, Language, PostprocSettings, RuntimeCommand,
-    RuntimeError, RuntimeEvent, SegmentView, SessionPhase, SessionSnapshot, StartRequest,
-    Transcript, join_words,
+    AsrEvent, DeliveryIntent, FinalizedSegment, InputSource, Language, PostprocSettings,
+    RuntimeCommand, RuntimeError, RuntimeEvent, SegmentView, SessionPhase, SessionSnapshot,
+    StartRequest, Transcript, join_words,
 };
 use mg_asr_engine::{EngineError, EngineEvent, EngineHandle, EngineMode, SessionOptions};
-use mg_asr_post::{PostprocPipeline, ProcessedSegment};
+use mg_asr_post::{PostError, PostprocPipeline, ProcessedSegment, Punctuator};
 
 use crate::resources::PostprocResources;
 
 const COMMAND_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_THREADS: u16 = 4;
 const DEFAULT_BEAM: u8 = 4;
+
+/// Bounded capacity of the single Persian punctuation worker queue.
+///
+/// When full, the oldest pending job is dropped before enqueueing so live
+/// capture/audio handling is never blocked by slow or stalled punctuation jobs.
+const PERSIAN_QUEUE_CAPACITY: usize = 8;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -83,6 +90,113 @@ impl CaptureFactory for AudioCaptureFactory {
 struct ControllerCommand {
     command: RuntimeCommand,
     ack: Sender<Result<(), RuntimeError>>,
+}
+
+/// A queued Persian punctuation job for one finalized segment.
+struct PersianJob {
+    /// Session generation the job belongs to; results from stale generations are ignored.
+    generation: u64,
+    /// Finalized segment index within that session.
+    index: usize,
+    /// Fast-path text to punctuate (already normalized, if enabled).
+    text: String,
+}
+
+/// A completed Persian punctuation job, posted back to the controller.
+struct PersianResult {
+    generation: u64,
+    index: usize,
+    candidate: Result<String, PostError>,
+}
+
+/// Single low-priority worker thread running the optional Persian punctuator.
+///
+/// The controller never blocks on this worker: enqueue drops the oldest pending
+/// job when the bounded queue is full, and results are posted back through an
+/// unbounded channel that the controller drains in its select loop. The worker
+/// thread is detached on drop so a hung model call can never stall shutdown.
+struct PostprocWorker {
+    job_tx: Sender<PersianJob>,
+    /// Controller-side receiver used only to drop the oldest queued job (when
+    /// the queue is full) and to drain queued jobs on cancel/delivery.
+    drop_rx: Receiver<PersianJob>,
+    result_rx: Receiver<PersianResult>,
+    _join: Option<JoinHandle<()>>,
+}
+
+impl PostprocWorker {
+    fn new(punctuator: Arc<dyn Punctuator>) -> Option<Self> {
+        let (job_tx, job_rx) = bounded::<PersianJob>(PERSIAN_QUEUE_CAPACITY);
+        let drop_rx = job_rx.clone();
+        let (result_tx, result_rx) = unbounded::<PersianResult>();
+        let join = std::thread::Builder::new()
+            .name("mg-asr-persian-punct".to_owned())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    let candidate =
+                        catch_unwind(AssertUnwindSafe(|| punctuator.punctuate(&job.text)));
+                    let candidate = match candidate {
+                        Ok(result) => result,
+                        Err(_) => Err(PostError::PunctuatorFailed(
+                            "punctuator panicked".to_owned(),
+                        )),
+                    };
+                    if result_tx
+                        .send(PersianResult {
+                            generation: job.generation,
+                            index: job.index,
+                            candidate,
+                        })
+                        .is_err()
+                    {
+                        // Controller dropped: stop the worker.
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            job_tx,
+            drop_rx,
+            result_rx,
+            _join: Some(join),
+        })
+    }
+
+    /// Enqueue a job without ever blocking. When the queue is full the oldest
+    /// pending job is dropped, so slow punctuation never stalls live capture.
+    /// Returns every job that could not be queued (dropped oldest or failed
+    /// send) so the controller can clear its pending flag and set a fallback.
+    fn enqueue(&self, job: PersianJob) -> Vec<PersianJob> {
+        let mut dropped = Vec::new();
+        let mut job = Some(job);
+        while let Some(current) = job.take() {
+            match self.job_tx.try_send(current) {
+                Ok(()) => break,
+                Err(crossbeam_channel::TrySendError::Full(current)) => {
+                    if let Ok(oldest) = self.drop_rx.try_recv() {
+                        dropped.push(oldest);
+                        job = Some(current);
+                    } else {
+                        // Worker may have popped an item between try_send and
+                        // try_recv, or the queue is gone; never block.
+                        dropped.push(current);
+                        break;
+                    }
+                }
+                Err(crossbeam_channel::TrySendError::Disconnected(current)) => {
+                    dropped.push(current);
+                    break;
+                }
+            }
+        }
+        dropped
+    }
+
+    /// Drop all queued (not yet started) jobs.
+    fn drain(&self) {
+        while self.drop_rx.try_recv().is_ok() {}
+    }
 }
 
 /// Handle to the session controller thread.
@@ -227,6 +341,9 @@ struct Controller {
     /// Monotonic session generation; incremented on every Start/Cancel so later
     /// async post-processing stages (Phase 4.2) can reject stale results.
     generation: u64,
+    /// Optional Persian punctuation worker (present only when a Persian
+    /// punctuator was loaded into `PostprocResources`).
+    worker: Option<PostprocWorker>,
 }
 
 impl Controller {
@@ -237,6 +354,19 @@ impl Controller {
         event_tx: Sender<RuntimeEvent>,
         shared_snapshot: Arc<Mutex<SessionSnapshot>>,
     ) -> Self {
+        let mut resources = resources;
+        let worker = match resources.persian.clone() {
+            Some(punctuator) => match PostprocWorker::new(punctuator) {
+                Some(worker) => Some(worker),
+                None => {
+                    // Could not spawn the worker thread: fall back to fast text
+                    // rather than marking every Persian segment pending forever.
+                    resources.persian = None;
+                    None
+                }
+            },
+            None => None,
+        };
         Self {
             engine,
             resources,
@@ -255,6 +385,7 @@ impl Controller {
             capture: None,
             engine_events_open: true,
             generation: 0,
+            worker,
         }
     }
 
@@ -262,6 +393,7 @@ impl Controller {
         let engine_rx: Receiver<EngineEvent> = self.engine.events().clone();
         let never_audio: Receiver<AudioEvent> = never();
         let never_engine: Receiver<EngineEvent> = never();
+        let never_result: Receiver<PersianResult> = never();
 
         loop {
             let cap_rx = match self.capture.as_ref() {
@@ -272,6 +404,10 @@ impl Controller {
                 engine_rx.clone()
             } else {
                 never_engine.clone()
+            };
+            let result_rx = match &self.worker {
+                Some(worker) => worker.result_rx.clone(),
+                None => never_result.clone(),
             };
 
             select! {
@@ -304,6 +440,11 @@ impl Controller {
                             // Capture is only selected while Some (Listening).
                             self.fail_session("audio capture stream closed unexpectedly".to_owned());
                         }
+                    }
+                }
+                recv(result_rx) -> msg => {
+                    if let Ok(result) = msg {
+                        self.handle_persian_result(result);
                     }
                 }
             }
@@ -390,6 +531,40 @@ impl Controller {
         self.started_at = None;
         self.elapsed_ms = 0;
         self.generation += 1;
+        self.drain_pending();
+    }
+
+    /// Drop all queued (not yet started) Persian punctuation jobs.
+    fn drain_pending(&self) {
+        if let Some(worker) = &self.worker {
+            worker.drain();
+        }
+    }
+
+    /// Invalidate in-flight and queued Persian punctuation jobs by bumping the
+    /// session generation (so any result already running is rejected on arrival)
+    /// and draining the queue so no further jobs run. Pending segments are
+    /// settled to their fast text with a nonfatal fallback reason.
+    fn cancel_pending(&mut self) {
+        self.generation += 1;
+        self.drain_pending();
+        self.settle_pending(Some("punctuator_cancelled"));
+    }
+
+    /// Clear `pending` on every segment still waiting for punctuation. When
+    /// `reason` is given, record it as a nonfatal fallback if none is present.
+    fn settle_pending(&mut self, reason: Option<&str>) {
+        for segment in &mut self.processed_segments {
+            if !segment.pending {
+                continue;
+            }
+            segment.pending = false;
+            if segment.fallback.is_none()
+                && let Some(reason) = reason
+            {
+                segment.fallback = Some(reason.to_owned());
+            }
+        }
     }
 
     fn fail_session(&mut self, message: String) {
@@ -399,6 +574,8 @@ impl Controller {
         self.error = Some(message.clone());
         self.elapsed_ms = self.current_elapsed_ms();
         self.started_at = None;
+        // Error is a terminal state: invalidate any in-flight Persian overlays.
+        self.cancel_pending();
         self.emit_snapshot();
         let _ = self.event_tx.send(RuntimeEvent::Error(message));
     }
@@ -444,6 +621,9 @@ impl Controller {
         }
 
         self.generation += 1;
+        // A new session invalidates any in-flight Persian punctuation from a
+        // prior (finished or cancelled) session; drop any queued jobs too.
+        self.drain_pending();
         self.stop_capture();
         self.processed_segments.clear();
         self.finalized_raw.clear();
@@ -587,15 +767,23 @@ impl Controller {
                 if self.phase == SessionPhase::Finishing {
                     let delta = self.transcript.finish();
                     self.emit_finalized_segments(&delta.finalized);
-                    self.phase = SessionPhase::Finished;
-                    self.error = None;
-                    let final_snapshot = self.emit_snapshot();
-                    let text = final_snapshot.processed_text;
                     let delivery = self
                         .request
                         .as_ref()
                         .map(|r| r.delivery)
                         .unwrap_or_default();
+                    // Delivery sessions deliver the fast text immediately and must
+                    // never be rewritten by a late Persian overlay: drop queued jobs,
+                    // invalidate anything in flight, and settle pending segments
+                    // before emitting the final snapshot. TUI sessions
+                    // (DeliveryIntent::None) keep applying late results.
+                    if !matches!(delivery, DeliveryIntent::None) {
+                        self.cancel_pending();
+                    }
+                    self.phase = SessionPhase::Finished;
+                    self.error = None;
+                    let final_snapshot = self.emit_snapshot();
+                    let text = final_snapshot.processed_text;
                     let _ = self
                         .event_tx
                         .send(RuntimeEvent::Finished { text, delivery });
@@ -647,13 +835,66 @@ impl Controller {
             self.emit_snapshot();
 
             let processed = self.pipeline.process_fast(segment);
+            let job = processed.pending.then(|| PersianJob {
+                generation: self.generation,
+                index: segment.index,
+                text: processed.text.clone(),
+            });
             if let Some(slot) = self.processed_segments.last_mut() {
                 *slot = processed;
             }
             self.finalized_raw.push(segment.clone());
+            // Persian punctuation runs asynchronously: if the fast path marked the
+            // segment pending, enqueue it on the single low-priority worker. The
+            // fast text (and the `pending` flag) is visible in snapshots. Jobs
+            // dropped on queue overflow are settled to fast text with a fallback.
+            if let (Some(worker), Some(job)) = (&self.worker, job) {
+                let dropped = worker.enqueue(job);
+                for dropped_job in dropped {
+                    let _ = self.apply_persian_result(PersianResult {
+                        generation: dropped_job.generation,
+                        index: dropped_job.index,
+                        candidate: Err(PostError::PunctuatorFailed(
+                            "punctuation queue overflow".to_owned(),
+                        )),
+                    });
+                }
+            }
             self.emit_snapshot();
         }
         !segments.is_empty()
+    }
+
+    /// Apply a completed Persian punctuation result to the matching finalized
+    /// segment, rejecting results that belong to a stale session generation or
+    /// an unknown segment index. Returns whether a segment changed.
+    fn apply_persian_result(&mut self, result: PersianResult) -> bool {
+        if result.generation != self.generation {
+            // Stale session (cancelled, restarted, or delivered already).
+            return false;
+        }
+        let Some(position) = self
+            .processed_segments
+            .iter()
+            .position(|seg| seg.index == result.index)
+        else {
+            return false;
+        };
+        let Some(segment) = self.finalized_raw.get(position) else {
+            return false;
+        };
+        let base = self.processed_segments[position].clone();
+        let overlaid = self
+            .pipeline
+            .apply_persian_candidate(segment, &base, result.candidate);
+        self.processed_segments[position] = overlaid;
+        true
+    }
+
+    fn handle_persian_result(&mut self, result: PersianResult) {
+        if self.apply_persian_result(result) {
+            self.emit_snapshot();
+        }
     }
 }
 

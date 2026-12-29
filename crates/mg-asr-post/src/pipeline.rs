@@ -134,20 +134,47 @@ impl PostprocPipeline {
             return base.clone();
         };
 
+        let candidate = match catch_unwind(AssertUnwindSafe(|| punct.punctuate(&base.text))) {
+            Ok(result) => result,
+            Err(_) => Err(PostError::PunctuatorFailed(
+                "punctuator panicked".to_owned(),
+            )),
+        };
+        self.apply_persian_candidate(segment, base, candidate)
+    }
+
+    /// Applies an already-computed Persian punctuation `candidate` (produced by
+    /// an asynchronous worker) on top of `base`, keeping `base` text if the
+    /// candidate fails the word-equivalence guard or reported an error.
+    pub fn apply_persian_candidate(
+        &self,
+        segment: &FinalizedSegment,
+        base: &ProcessedSegment,
+        candidate: Result<String, PostError>,
+    ) -> ProcessedSegment {
+        if !self.settings.enabled
+            || !self.settings.persian_punctuation
+            || segment.language != Language::Fa
+        {
+            return base.clone();
+        }
+        let Some(punct) = &self.persian else {
+            return base.clone();
+        };
+
         let mut out = base.clone();
         out.pending = false;
 
-        let outcome = catch_unwind(AssertUnwindSafe(|| punct.punctuate(&base.text)));
-        match outcome {
-            Ok(Ok(candidate)) if words_equivalent(&base.text, &candidate) => {
+        match candidate {
+            Ok(candidate) if words_equivalent(&base.text, &candidate) => {
                 out.text = candidate;
                 out.stages.push(punct.id().to_string());
                 out.fallback = None;
             }
-            Ok(Ok(_)) => {
+            Ok(_) => {
                 out.fallback = Some(FALLBACK_WORD_SEQUENCE_CHANGED.to_string());
             }
-            Ok(Err(_)) | Err(_) => {
+            Err(_) => {
                 out.fallback = Some(FALLBACK_PUNCTUATOR_FAILED.to_string());
             }
         }

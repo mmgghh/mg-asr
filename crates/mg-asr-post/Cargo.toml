@@ -8,13 +8,12 @@ description = "Deterministic text normalization, insert-only punctuation adapter
 
 [dependencies]
 mg-asr-core.workspace = true
+mg-asr-punct-core.workspace = true
 sherpa-onnx.workspace = true
+serde_json.workspace = true
 unicode-normalization.workspace = true
 unicode_categories.workspace = true
 
 [dev-dependencies]
-ort.workspace = true
-tokenizers.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 clap.workspace = true

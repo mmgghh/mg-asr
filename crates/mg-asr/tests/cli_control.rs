@@ -329,6 +329,7 @@ exit 0
             .env("MG_ASR_TINYASR_CLI", self.bin_dir.join("fake-listen-core"))
             .env("MG_ASR_MODEL_DIR", &self.model_dir)
             .env("MG_ASR_EN_PUNCT_DIR", &self.punct_dir)
+            .env("MG_ASR_FA_PUNCT_DIR", &self.punct_dir)
             .env("OPENAI_API_KEY", SECRET_SENTINEL)
             .env("MG_ASR_TEST_SECRET_SENTINEL", SECRET_SENTINEL)
             .env_remove("FAKE_LISTEN_CORE_MODE")

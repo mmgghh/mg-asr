@@ -15,14 +15,17 @@ use mg_asr_core::{
 };
 use mg_asr_desktop::clipboard::system_clipboard;
 use mg_asr_engine::{AsrBackend, EngineHandle, NativeBackend, child_backend_from_env};
-use mg_asr_post::{Punctuator, punctuation::english::ENGLISH_PUNCTUATOR_ID};
+use mg_asr_post::{
+    Punctuator, punctuation::english::ENGLISH_PUNCTUATOR_ID,
+    punctuation::persian::PERSIAN_PUNCTUATOR_ID,
+};
 use mg_asr_session::{EmbeddedClient, PostprocResources, RuntimeHandle};
 use mg_asr_tui::{AppMode, AppState, ModelStatus, StatusKind, default_save_handler};
 
 use crate::cli::TuiArgs;
 use crate::file_cmd::{
-    BackendKind, backend_env_value, load_english_punctuator, resolve_backend_kind,
-    safe_engine_error,
+    BackendKind, backend_env_value, load_english_punctuator, load_persian_punctuator,
+    resolve_backend_kind, safe_engine_error,
 };
 
 const EMBED_THREADS: u16 = 4;
@@ -43,15 +46,22 @@ pub fn run(args: &TuiArgs) -> Result<(), String> {
         Err(err) => (None, Some(err.to_string())),
     };
 
-    // Load English punctuation once; Persian punctuator stays None until Task 4.2.
+    // Load English punctuation once; load the optional Persian punctuation pack
+    // once when present (off by default; the TUI toggle gates it for next Start).
     let english: Option<Arc<dyn Punctuator>> = load_english_punctuator(EMBED_THREADS);
+    let persian: Option<Arc<dyn Punctuator>> = load_persian_punctuator(EMBED_THREADS);
     let english_status = if english.is_some() {
         format!("available ({ENGLISH_PUNCTUATOR_ID})")
     } else {
         "unavailable (English punctuation pack not found or failed to load)".to_owned()
     };
-    let persian_status = "not enabled (Persian pack lands in Task 4.2)".to_owned();
-    let resources = PostprocResources::new(english, None);
+    let persian_available = persian.is_some();
+    let persian_status = if persian_available {
+        format!("available ({PERSIAN_PUNCTUATOR_ID})")
+    } else {
+        "not installed".to_owned()
+    };
+    let resources = PostprocResources::new(english, persian);
 
     let (client, model_status, startup_error) = match build_runtime_client(
         backend_kind,
@@ -83,6 +93,7 @@ pub fn run(args: &TuiArgs) -> Result<(), String> {
     let mut app = AppState::with_client(client.as_ref(), AppMode::Embedded);
     app.language = args.lang.map(Language::from).unwrap_or(Language::En);
     app.model_status = model_status;
+    app.persian_punct_available = persian_available;
     configure_export_handlers(&mut app, clipboard_sink, clipboard_unavailable_reason);
     if let Some(message) = startup_error {
         app.set_status(StatusKind::Error, message);
@@ -113,16 +124,17 @@ fn run_attached(args: &TuiArgs) -> Result<(), String> {
         })
     });
     if let Ok(doctor_json) = client.doctor()
-        && let Some(ms) = model_status_from_doctor_json(&doctor_json)
+        && let Some((ms, persian_available)) = model_status_from_doctor_json(&doctor_json)
     {
         app.model_status = ms;
+        app.persian_punct_available = persian_available;
     }
     configure_export_handlers(&mut app, clipboard_sink, clipboard_unavailable_reason);
 
     mg_asr_tui::run(&client, app)
 }
 
-fn model_status_from_doctor_json(raw: &str) -> Option<ModelStatus> {
+fn model_status_from_doctor_json(raw: &str) -> Option<(ModelStatus, bool)> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     if !value.is_object() {
         return None;
@@ -146,6 +158,14 @@ fn model_status_from_doctor_json(raw: &str) -> Option<ModelStatus> {
         .and_then(|p| p.get("english_pack_available"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
+    let persian_loaded = postproc
+        .and_then(|p| p.get("persian_loaded"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let persian_pack = postproc
+        .and_then(|p| p.get("persian_pack_available"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     let english_punct = if english_loaded {
         "available (loaded by daemon)".to_owned()
     } else if english_pack {
@@ -153,11 +173,22 @@ fn model_status_from_doctor_json(raw: &str) -> Option<ModelStatus> {
     } else {
         "unavailable on daemon (English punctuation pack not found)".to_owned()
     };
-    Some(ModelStatus {
-        asr,
-        english_punct,
-        persian_punct: "not enabled in v1.0 (Task 4.2)".to_owned(),
-    })
+    let persian_available = persian_loaded || persian_pack;
+    let persian_punct = if persian_loaded {
+        "available (daemon ready; worker starts on demand)".to_owned()
+    } else if persian_pack {
+        "available (pack found on daemon)".to_owned()
+    } else {
+        "not installed".to_owned()
+    };
+    Some((
+        ModelStatus {
+            asr,
+            english_punct,
+            persian_punct,
+        },
+        persian_available,
+    ))
 }
 
 /// Wire explicit TUI Save and Copy actions to atomic export and the system clipboard.
@@ -299,14 +330,32 @@ mod tests {
     fn attached_model_status_parses_daemon_doctor_json_without_leaking() {
         let raw = serde_json::json!({
             "models": {"available": true, "engine_loaded": false},
-            "postproc": {"english_pack_available": true, "english_loaded": false}
+            "postproc": {
+                "english_pack_available": true,
+                "english_loaded": false,
+                "persian_pack_available": true,
+                "persian_loaded": false
+            }
         })
         .to_string();
-        let ms = model_status_from_doctor_json(&raw).expect("doctor model status");
+        let (ms, persian_available) =
+            model_status_from_doctor_json(&raw).expect("doctor model status");
         assert!(ms.asr.contains("daemon"));
         assert!(ms.english_punct.contains("pack found"));
+        assert!(ms.persian_punct.contains("pack found"));
+        assert!(persian_available);
         assert!(model_status_from_doctor_json("not json").is_none());
         assert!(model_status_from_doctor_json("[]").is_none());
+
+        let no_persian = serde_json::json!({
+            "models": {"available": false, "engine_loaded": false},
+            "postproc": {"english_pack_available": false, "english_loaded": false}
+        })
+        .to_string();
+        let (ms2, persian2) =
+            model_status_from_doctor_json(&no_persian).expect("doctor without persian");
+        assert!(!persian2);
+        assert!(ms2.persian_punct.contains("not installed"));
     }
 
     #[test]

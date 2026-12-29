@@ -27,6 +27,7 @@ use mg_asr_core::{
 };
 use mg_asr_engine::{EngineHandle, NativeBackend, child_backend_from_env};
 use mg_asr_post::EnglishPunctuator;
+use mg_asr_post::PersianPunctuator;
 use mg_asr_session::{CaptureFactory, PostprocResources, RuntimeHandle};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -202,6 +203,7 @@ struct ServiceInner {
     notifier: Arc<dyn DeliveryNotifier>,
     shortcut_hooks: Arc<dyn ShortcutHooks>,
     english_loaded: Arc<AtomicBool>,
+    persian_loaded: Arc<AtomicBool>,
     event_tx: UnboundedSender<String>,
     event_rx: Mutex<Option<UnboundedReceiver<String>>>,
     hidden: bool,
@@ -260,21 +262,55 @@ fn load_english_punctuator_once(threads: u16) -> Option<Arc<dyn mg_asr_post::Pun
         .map(|p| Arc::new(p) as Arc<dyn mg_asr_post::Punctuator>)
 }
 
+pub(crate) fn persian_punct_dir() -> Option<PathBuf> {
+    if let Some(override_dir) = env::var_os("MG_ASR_FA_PUNCT_DIR").filter(|v| !v.is_empty()) {
+        let dir = PathBuf::from(override_dir);
+        // Require both the pack layout/labels and the worker binary; loading is
+        // lazy (no model hash, no worker spawn).
+        return PersianPunctuator::load(&dir, 2).is_ok().then_some(dir);
+    }
+    for base in model_dir_candidates() {
+        let candidate = base.join("fa-punctuation");
+        if PersianPunctuator::load(&candidate, 2).is_ok() {
+            return Some(candidate);
+        }
+    }
+    let dev_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/fa-punctuation");
+    PersianPunctuator::load(&dev_dir, 2)
+        .is_ok()
+        .then_some(dev_dir)
+}
+
+fn load_persian_punctuator_once(threads: u16) -> Option<Arc<dyn mg_asr_post::Punctuator>> {
+    let dir = persian_punct_dir()?;
+    // Background worker only: cap intra-op threads at 2 (and honor a lower
+    // configured value). Construction only validates the pack layout and worker
+    // presence; the ONNX worker spawns on first use, so a default-off
+    // configuration retains no model memory.
+    PersianPunctuator::load(&dir, threads.max(1))
+        .ok()
+        .map(|p| Arc::new(p) as Arc<dyn mg_asr_post::Punctuator>)
+}
+
 fn build_production_runtime_parts(
     postproc_override: Option<PostprocResources>,
     capture: Option<Arc<dyn CaptureFactory>>,
     config: &Config,
     english_loaded_flag: &AtomicBool,
+    persian_loaded_flag: &AtomicBool,
 ) -> Result<RuntimeParts, String> {
     let postproc = match postproc_override {
         Some(resources) => {
             english_loaded_flag.store(resources.english.is_some(), Ordering::Relaxed);
+            persian_loaded_flag.store(resources.persian.is_some(), Ordering::Relaxed);
             resources
         }
         None => {
             let english = load_english_punctuator_once(config.resolve_threads());
+            let persian = load_persian_punctuator_once(config.resolve_threads().min(2));
             english_loaded_flag.store(english.is_some(), Ordering::Relaxed);
-            PostprocResources::new(english, None)
+            persian_loaded_flag.store(persian.is_some(), Ordering::Relaxed);
+            PostprocResources::new(english, persian)
         }
     };
     let backend_kind = match env::var("MG_ASR_BACKEND") {
@@ -371,12 +407,19 @@ impl DaemonService {
                 .as_ref()
                 .is_some_and(|r| r.english.is_some()),
         ));
+        let persian_loaded_flag = Arc::new(AtomicBool::new(
+            options
+                .postproc_resources
+                .as_ref()
+                .is_some_and(|r| r.persian.is_some()),
+        ));
 
         let capture = options.capture_factory;
         let postproc_override = options.postproc_resources;
         let initial_engine = options.engine;
         let config_for_factory = config.clone();
         let flag_for_factory = Arc::clone(&english_loaded_flag);
+        let persian_flag_for_factory = Arc::clone(&persian_loaded_flag);
         let factory: RuntimeFactory = Box::new(move || match initial_engine {
             Some(engine) => Ok(RuntimeParts {
                 engine,
@@ -388,6 +431,7 @@ impl DaemonService {
                 capture,
                 &config_for_factory,
                 &flag_for_factory,
+                &persian_flag_for_factory,
             ),
         });
 
@@ -429,6 +473,7 @@ impl DaemonService {
                     .shortcut_hooks
                     .unwrap_or_else(|| Arc::new(DefaultShortcutHooks) as Arc<dyn ShortcutHooks>),
                 english_loaded: english_loaded_flag,
+                persian_loaded: persian_loaded_flag,
                 event_tx,
                 event_rx: Mutex::new(Some(event_rx)),
                 hidden: options.hidden,
@@ -734,6 +779,7 @@ impl DaemonService {
             delivery_hooks: self.inner.delivery_hooks.as_ref(),
             last_delivery: self.last_delivery_status(),
             english_loaded: self.inner.english_loaded.load(Ordering::Relaxed),
+            persian_loaded: self.inner.persian_loaded.load(Ordering::Relaxed),
             engine_loaded: self.try_runtime().is_some(),
             dbus_running: true,
         };

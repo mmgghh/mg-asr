@@ -1484,17 +1484,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "mg-asr-fa-punct"
+version = "0.1.0"
+dependencies = [
+ "mg-asr-punct-core",
+ "ort",
+ "serde",
+ "serde_json",
+ "tokenizers",
+]
+
+[[package]]
 name = "mg-asr-post"
 version = "0.1.0"
 dependencies = [
  "clap",
  "mg-asr-core",
- "ort",
+ "mg-asr-punct-core",
  "serde",
  "serde_json",
  "sherpa-onnx",
- "tokenizers",
  "unicode-normalization",
+ "unicode_categories",
+]
+
+[[package]]
+name = "mg-asr-punct-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "toml",
  "unicode_categories",
 ]
 

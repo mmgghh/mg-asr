@@ -4,7 +4,9 @@ members = [
     "crates/mg-asr-core",
     "crates/mg-asr-engine",
     "crates/mg-asr-audio",
+    "crates/mg-asr-punct-core",
     "crates/mg-asr-post",
+    "crates/mg-asr-fa-punct",
     "crates/mg-asr-session",
     "crates/mg-asr-desktop",
     "crates/mg-asr-tui",
@@ -24,7 +26,9 @@ license = "GPL-3.0-or-later"
 mg-asr-core = { path = "crates/mg-asr-core" }
 mg-asr-engine = { path = "crates/mg-asr-engine" }
 mg-asr-audio = { path = "crates/mg-asr-audio" }
+mg-asr-punct-core = { path = "crates/mg-asr-punct-core" }
 mg-asr-post = { path = "crates/mg-asr-post" }
+mg-asr-fa-punct = { path = "crates/mg-asr-fa-punct" }
 mg-asr-session = { path = "crates/mg-asr-session" }
 mg-asr-desktop = { path = "crates/mg-asr-desktop" }
 mg-asr-tui = { path = "crates/mg-asr-tui" }
@@ -56,6 +60,7 @@ ratatui = "0.29"
 crossterm = "0.28.1"
 clap = { version = "4.6", features = ["derive"] }
 toml = "0.8"
+sha2 = "0.10"
 
 # HTTP client for optional v1.1 cloud polish
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

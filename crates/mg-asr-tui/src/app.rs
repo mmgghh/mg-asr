@@ -113,6 +113,10 @@ impl Default for ModelStatus {
         let english_detected = model_dir_candidates()
             .iter()
             .any(|dir| dir.join("en-punctuation").join("model.int8.onnx").is_file());
+        let persian_detected = model_dir_candidates().iter().any(|dir| {
+            let pack = dir.join("fa-punctuation");
+            pack.join("model.onnx").is_file() && pack.join("tokenizer.json").is_file()
+        });
         Self {
             asr,
             english_punct: if english_detected {
@@ -120,7 +124,11 @@ impl Default for ModelStatus {
             } else {
                 "not detected".to_owned()
             },
-            persian_punct: "not enabled in v1.0 (Task 4.2)".to_owned(),
+            persian_punct: if persian_detected {
+                "available (pack files found)".to_owned()
+            } else {
+                "not installed".to_owned()
+            },
         }
     }
 }
@@ -170,6 +178,11 @@ pub struct AppState {
     pub status_kind: StatusKind,
     pub model_status: ModelStatus,
 
+    /// Whether the optional Persian punctuation pack is available on the host.
+    /// Gates the Persian punctuation toggle; when false the toggle reports
+    /// "Persian punctuation pack not installed" and never enables the stage.
+    pub persian_punct_available: bool,
+
     save_handler: Option<SaveHandler>,
     copy_handler: Option<CopyHandler>,
 }
@@ -202,6 +215,7 @@ impl AppState {
             status_message: None,
             status_kind: StatusKind::default(),
             model_status: ModelStatus::default(),
+            persian_punct_available: false,
             save_handler: Some(default_save_handler()),
             copy_handler: None,
         }
@@ -493,6 +507,9 @@ impl AppState {
             _ if plain_char == Some('p') => {
                 self.toggle_postproc();
             }
+            _ if plain_char == Some('f') => {
+                self.toggle_persian_punctuation();
+            }
             _ => {}
         }
     }
@@ -501,6 +518,7 @@ impl AppState {
         match ch.to_ascii_lowercase() {
             'q' => self.request_quit(client),
             'p' => self.toggle_postproc(),
+            'f' => self.toggle_persian_punctuation(),
             'l' => self.toggle_language(),
             'i' => {
                 if self.is_idle() {
@@ -575,6 +593,22 @@ impl AppState {
         self.postproc.enabled = !self.postproc.enabled;
         let state = on_off(self.postproc.enabled);
         self.set_status(StatusKind::Info, format!("Post-processing {state}"));
+    }
+
+    /// Toggle optional Persian punctuation (idle only, and only when the pack is
+    /// available). Absent pack locks the toggle with the exact hint text.
+    fn toggle_persian_punctuation(&mut self) {
+        if !self.is_idle() {
+            self.locked_hint("post-processing");
+            return;
+        }
+        if !self.persian_punct_available {
+            self.set_status(StatusKind::Locked, "Persian punctuation pack not installed");
+            return;
+        }
+        self.postproc.persian_punctuation = !self.postproc.persian_punctuation;
+        let state = on_off(self.postproc.persian_punctuation);
+        self.set_status(StatusKind::Info, format!("Persian punctuation {state}"));
     }
 
     fn locked_hint(&mut self, setting: &str) {

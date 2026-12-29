@@ -20,7 +20,9 @@ use serde_json::{Value, json};
 
 use crate::clipboard::{SystemClipboard, find_on_path};
 use crate::delivery::{DeliveryStatusInfo, PasteCapability, probe_paste_capability};
-use crate::service::{DefaultShortcutHooks, DeliveryHooks, ShortcutHooks, english_punct_dir};
+use crate::service::{
+    DefaultShortcutHooks, DeliveryHooks, ShortcutHooks, english_punct_dir, persian_punct_dir,
+};
 
 /// The 14 required `Doctor` JSON keys (per plan Task 3.5 / Task 3.2).
 pub const REQUIRED_DOCTOR_KEYS: [&str; 14] = [
@@ -131,6 +133,9 @@ pub(crate) struct DoctorContext<'a> {
     pub(crate) delivery_hooks: &'a dyn DeliveryHooks,
     pub(crate) last_delivery: Option<DeliveryStatusInfo>,
     pub(crate) english_loaded: bool,
+    /// The optional Persian punctuator resource was constructed after pack
+    /// validation. The ONNX worker process itself starts lazily on first use.
+    pub(crate) persian_loaded: bool,
     pub(crate) engine_loaded: bool,
     pub(crate) dbus_running: bool,
 }
@@ -154,6 +159,8 @@ pub(crate) fn build_doctor_json(ctx: &DoctorContext<'_>) -> String {
     let model_dir = resolve_model_dir();
     let models_available = model_dir.is_some();
     let english_pack_available = english_punct_dir().is_some();
+    // `persian_punct_dir` also requires the worker binary; loading is lazy.
+    let persian_pack_available = persian_punct_dir().is_some();
 
     let mut warnings: Vec<String> = Vec::new();
     if !has_display {
@@ -237,6 +244,8 @@ pub(crate) fn build_doctor_json(ctx: &DoctorContext<'_>) -> String {
             "persian_punctuation": ctx.config.postproc.persian_punctuation,
             "english_pack_available": english_pack_available,
             "english_loaded": ctx.english_loaded,
+            "persian_pack_available": persian_pack_available,
+            "persian_loaded": ctx.persian_loaded,
         },
         "capabilities": {
             "dbus": ctx.dbus_running,
@@ -249,6 +258,7 @@ pub(crate) fn build_doctor_json(ctx: &DoctorContext<'_>) -> String {
             "audio_capture": input_backend != "unavailable",
             "models": models_available,
             "postproc_english": english_pack_available,
+            "postproc_persian": persian_pack_available,
         },
         "warnings": warnings,
     });
@@ -278,6 +288,7 @@ pub fn standalone_doctor_json(dbus_running: bool) -> String {
         delivery_hooks: &delivery_hooks,
         last_delivery: None,
         english_loaded: false,
+        persian_loaded: false,
         engine_loaded: false,
         dbus_running,
     })

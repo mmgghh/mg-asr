@@ -1,17 +1,26 @@
 # Phase 0 Post-Processing Spikes (Task 0.4)
 
-**Gate status (2026-12-29): PASS.**
+**Gate status (2026-12-29): PASS for the post-processing spikes; revised under Task 4.2.**
 - **English (always-on fast path): PASS.** 75-word p95 = **11.78 ms** at 2 threads
   (≤ 30 ms gate), load and inference complete with no network.
 - **Persian Horizon-Labs `punctuation-restoration-small` int8: APPROVED for Phase 4 only**
   as the optional, opt-in, asynchronous Persian pack for Phase 4/v1.0 (not an always-on
-  default). 30-word p95 = **36.59 ms** at 4 threads (≤ 1.5 s gate); isolated-session
-  steady-state RSS = **467.2 MiB** (≤ 512 MiB gate). Per controller ruling, the Phase 0
-  "RSS ≤ 512 MiB" gate means steady-state resident set after load/warmup (`VmRSS` /
-  `rss_kib`), consistent with the plan's steady-state RSS convention and this benchmark's
-  field naming. **Phase 4 risk (not a Phase 0 gate failure):** transient load-time peak
-  RSS (`VmHWM`) is **526.5 MiB**; see "Concerns / follow-ups" below. The pack is not
-  required for file/English workflows.
+  default). The initial Task 0.4 measurement used the `punct_bench fa` example that linked
+  both `sherpa-onnx` and `ort`, which under-reported the isolated worker's memory
+  (467.2 MiB steady / 526.5 MiB peak). Task 4.2 moved the model into the isolated
+  `mg-asr-fa-punct` worker binary (no `sherpa-onnx` symbols); authoritative isolated-worker
+  measurements are **35–40 ms** typical 30-word p95 at 2 threads (one 58.1 ms outlier, still
+  ≤ 1.5 s gate), **560–582 MiB** steady RSS, and **560–661 MiB** load-time peak across
+  repeats. Per the R17 follow-up, the pack's incremental memory was measured against the
+  realistic whole-app budget: with the daemon loaded (~93 MiB) the direct combined steady
+  RSS was **658.0 MiB** and the direct combined `VmHWM` was **665.2 MiB** (conservative
+  additive upper bound using the highest prior worker peak ~754 MiB), on the 8 GB floor
+  (~8.4–9.2% of installed RAM). Because the pack is optional, default-off, and now spawns
+  its worker lazily on first use (disabled configuration retains no model memory), the R17
+  follow-up decision is **KEEP** for v1.0.
+  The original Phase 0 "RSS ≤ 512 MiB" isolated-session figure is superseded by this
+  worker-isolation measurement and whole-app-budget ruling; the pack is not required for
+  file/English workflows.
 
 - Branch: `tinyasr-desktop-plan`; base revision before Task 0.4: `ceb3845`
   (`ceb384584862f4a5ad72014fca22913327778393`).
@@ -65,7 +74,7 @@ fixtures/results are committed.
 ## 3. Exact commands
 
 Reproducible input text files are derived from the committed corpus fixtures (197 English
-words and 196 Persian words; the benchmark slices the first 8/75 and 30/100 whitespace
+words and 187 Persian words; the benchmark slices the first 8/75 and 30/100 whitespace
 words respectively):
 
 ```bash
@@ -80,29 +89,30 @@ taskset -c 0-3 ./target/release/examples/punct_bench en \
   --model-dir models/en-punctuation \
   --text-file /tmp/opencode/postproc/en-corpus.txt --threads 2 --runs 100
 
-# Persian, isolated 2-thread session, 20 timed runs (first 30 and 100 words)
-taskset -c 0-3 ./target/release/examples/punct_bench fa \
+# Persian, isolated worker 2-thread session, 20 timed runs (first 30 and 100 words)
+cargo build --release --offline --locked -p mg-asr-fa-punct
+taskset -c 0-3 ./target/release/mg-asr-fa-punct --bench \
   --model-dir models/fa-punctuation \
   --text-file /tmp/opencode/postproc/fa-corpus.txt --runs 20 --threads 2
 
-# Persian, isolated 4-thread session, 20 timed runs
-taskset -c 0-3 ./target/release/examples/punct_bench fa \
+# Persian, isolated worker 4-thread session, 20 timed runs
+taskset -c 0-3 ./target/release/mg-asr-fa-punct --bench \
   --model-dir models/fa-punctuation \
   --text-file /tmp/opencode/postproc/fa-corpus.txt --runs 20 --threads 4
 
 # No-network verification (fresh network namespace with no interfaces):
-unshare -rn taskset -c 0-3 ./target/release/examples/punct_bench en \
-  --model-dir models/en-punctuation \
-  --text-file /tmp/opencode/postproc/en-corpus.txt --threads 2 --runs 100
-unshare -rn taskset -c 0-3 ./target/release/examples/punct_bench fa \
+unshare -rn taskset -c 0-3 ./target/release/mg-asr-fa-punct --bench \
   --model-dir models/fa-punctuation \
-  --text-file /tmp/opencode/postproc/fa-corpus.txt --runs 20 --threads 4
+  --text-file /tmp/opencode/postproc/fa-corpus.txt --runs 20 --threads 2
 ```
 
-`punct_bench fa ...` with no `--threads` runs both 2 and 4 threads in one process. Because
-the two sessions are constructed sequentially, the second session's RSS/peak includes
-allocator pages retained from the first; the gate table below therefore uses one isolated
-process per thread configuration (`--threads 2` and `--threads 4`).
+The Task 0.4 example `punct_bench fa` was removed in Task 4.2: as an example of
+`mg-asr-post` it linked both `sherpa-onnx` and `ort` into one binary, so the two static
+ONNX Runtime copies conflicted and the process under-reported the isolated worker's RSS
+and latency. The Persian benchmark now lives in `mg-asr-fa-punct --bench`, which links
+only `ort`. Passing one `--threads` value measures one isolated session's RSS; passing no
+`--threads` runs 2 and 4 sequentially in one process, so the second session's RSS includes
+allocator pages retained from the first.
 
 ## 4. Measured results
 
@@ -127,37 +137,68 @@ Gate: **PASS** — 75-word p95 11.78 ms ≤ 30 ms at 2 threads, 8-word p95 7.21 
 load 73 ms and inference run successfully with no network namespace. `ldd` shows only
 system libc/libstdc++/libm/libgcc (ONNX Runtime is statically linked inside the example).
 
-### Persian — Horizon-Labs `punctuation-restoration-small` int8 (`ort` + `tokenizers`)
+### Persian — Horizon-Labs `punctuation-restoration-small` int8 (`ort` + `tokenizers` isolated worker)
 
-| Input | Threads | Load ms | p50 ms | p95 ms | RSS (KiB / MiB) | Peak RSS (KiB / MiB) | Marks inserted |
+Task 4.2 isolated-worker measurement (2026-12-29, release build of `mg-asr-fa-punct`,
+`ort 2.0.0-rc.10`, `tokenizers 0.21.4`; each row is an isolated 20-run process):
+
+| Input | Threads | Load ms | p50 ms | p95 ms | Steady RSS (KiB / MiB) | Peak RSS (KiB / MiB) | Marks inserted |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 30 words | 2 | 2,109 | 35.314 | 35.979 | 467,660 / 456.7 | 538,984 / 526.4 | — |
-| 100 words | 2 | 2,109 | 101.797 | 102.970 | 467,660 / 456.7 | 538,984 / 526.4 | 15 |
-| 30 words | 4 | 2,169 | 35.933 | **36.589** | 478,400 / 467.2 | 539,116 / 526.5 | — |
-| 100 words | 4 | 2,169 | 100.050 | 102.323 | 478,400 / 467.2 | 539,116 / 526.5 | 15 |
+| 30 words | 2 | 3,680 | 34.259 | **35.951** | 579,932 / 566.3 | 611,372 / 597.0 | — |
+| 100 words | 2 | 3,680 | 132.659 | 137.631 | 579,932 / 566.3 | 611,372 / 597.0 | 14 |
+| 30 words | 4 | 3,602 | 35.897 | 39.861 | 592,724 / 578.8 | 592,724 / 578.8 | — |
+| 100 words | 4 | 3,602 | 138.152 | 144.166 | 592,724 / 578.8 | 592,724 / 578.8 | 14 |
 
-Raw JSON (isolated 2-thread session):
+Raw JSON (representative 2-thread isolated worker run):
 ```json
-{"language":"fa","model":"Horizon-Labs/punctuation-restoration-small (ModernBERT int8)","runs":20,"warmup":3,"results":[{"threads":2,"load_ms":2109,"rss_kib":467660,"peak_rss_kib":538984,"p50_ms_30w":35.314,"p95_ms_30w":35.9785,"p50_ms_100w":101.79650000000001,"p95_ms_100w":102.9695,"inserted_marks_100w":15}]}
+{"language":"fa","model":"Horizon-Labs/punctuation-restoration-small (ModernBERT int8)","runs":20,"warmup":3,"results":[{"threads":2,"load_ms":3680,"rss_kib":579932,"peak_rss_kib":611372,"p50_ms_30w":34.2585,"p95_ms_30w":35.950900000000004,"p50_ms_100w":132.65949999999998,"p95_ms_100w":137.63115,"inserted_marks_100w":14}]}
 ```
 
-Raw JSON (isolated 4-thread session):
+Raw JSON (representative 4-thread isolated worker run):
 ```json
-{"language":"fa","model":"Horizon-Labs/punctuation-restoration-small (ModernBERT int8)","runs":20,"warmup":3,"results":[{"threads":4,"load_ms":2169,"rss_kib":478400,"peak_rss_kib":539116,"p50_ms_30w":35.933,"p95_ms_30w":36.5893,"p50_ms_100w":100.05000000000001,"p95_ms_100w":102.32265000000001,"inserted_marks_100w":15}]}
+{"language":"fa","model":"Horizon-Labs/punctuation-restoration-small (ModernBERT int8)","runs":20,"warmup":3,"results":[{"threads":4,"load_ms":3602,"rss_kib":592724,"peak_rss_kib":592724,"p50_ms_30w":35.8965,"p95_ms_30w":39.86055000000001,"p50_ms_100w":138.1515,"p95_ms_100w":144.1655,"inserted_marks_100w":14}]}
 ```
 
-Raw JSON (`unshare -rn`, isolated 4-thread session, no network namespace):
+Raw JSON (`unshare -rn`, isolated 2-thread worker, no network namespace):
 ```json
-{"language":"fa","model":"Horizon-Labs/punctuation-restoration-small (ModernBERT int8)","runs":20,"warmup":3,"results":[{"threads":4,"load_ms":2094,"rss_kib":478552,"peak_rss_kib":539008,"p50_ms_30w":35.698499999999996,"p95_ms_30w":36.5861,"p50_ms_100w":99.54050000000001,"p95_ms_100w":100.94949999999999,"inserted_marks_100w":15}]}
+{"language":"fa","model":"Horizon-Labs/punctuation-restoration-small (ModernBERT int8)","runs":20,"warmup":3,"results":[{"threads":2,"load_ms":3604,"rss_kib":574692,"peak_rss_kib":574692,"p50_ms_30w":34.0805,"p95_ms_30w":36.038799999999995,"p50_ms_100w":132.5235,"p95_ms_100w":134.69735000000003,"inserted_marks_100w":14}]}
 ```
 
-Gate: **PASS on latency and steady-state RSS** — 30-word p95 36.59 ms ≤ 1.5 s at 4 threads;
-isolated-session steady-state RSS (`VmRSS`) 478,400 KiB (467.2 MiB) ≤ 512 MiB
-(524,288 KiB); 100-word p95 102.32 ms; load ~2.1 s; no network required. Transient
-load-time peak `VmHWM` is 539,116 KiB (526.5 MiB), recorded as a Phase 4 risk rather
-than a Phase 0 gate failure. Adding a 4th thread does not materially speed up inference
-on this 30-word input (35.9 vs 36.6 ms), so Phase 4 should keep 2 threads as a sensible
-default unless later measurements show otherwise.
+Repeat-run variation (3 repeats per thread count, 20 timed runs each, plus the no-network
+2-thread run):
+- 2 threads: load 3,604–3,709 ms; steady RSS 574,692–580,556 KiB (561.2–566.9 MiB);
+  peak RSS 574,692–638,588 KiB (561.2–623.6 MiB); 30-word p95 35.05–36.25 ms;
+  100-word p95 134.11–137.63 ms. One earlier run on a busier host measured 4,214 ms
+  load and 58.10 ms 30-word p95.
+- 4 threads: load 3,602–3,691 ms; steady RSS 577,016–592,724 KiB (563.5–578.8 MiB);
+  peak RSS 577,016–630,876 KiB (563.5–616.1 MiB); 30-word p95 36.89–39.86 ms;
+  100-word p95 144.17–149.94 ms.
+- Across all Task 4.2 isolated repeats, steady RSS was 560–582 MiB and the highest observed
+  load-time peak was 676,848 KiB (661.0 MiB) in an earlier run.
+
+Persistent worker protocol measurement (the production mode: one worker started with a
+model dir and reused across segments of 30 and 100 words, 2 threads):
+- ready: `VmRSS` 577,860 KiB (564.3 MiB), `VmHWM` 585,712 KiB (572.0 MiB);
+- after 30-word and 100-word requests: `VmRSS` 578,380 KiB (564.8 MiB), `VmHWM`
+  585,712 KiB (572.0 MiB).
+
+Whole-app follow-up (R17): a release daemon (`mg-asr daemon --hidden`, private session bus,
+models loaded via runtime construction, English and optional Persian pack configured but
+Persian punctuation disabled) measured idle `VmRSS` 95,224 KiB (93.0 MiB), `VmHWM` 95,224
+KiB (93.0 MiB), with no `mg-asr-fa-punct` child process spawned. With the isolated Persian
+worker running alongside it (persistent protocol, after 30- and 100-word requests), daemon
+`VmRSS` was 95,420 KiB (93.2 MiB) and worker `VmRSS` 578,380 KiB (564.8 MiB): combined
+steady RSS was 673,800 KiB (**658.0 MiB**) and direct combined `VmHWM` was 681,132 KiB
+(**665.2 MiB**). Adding the daemon HWM (95,420 KiB) to the highest prior worker peak
+(676,848 KiB) gives a conservative additive bound of 772,268 KiB (**754.1 MiB**), still
+under 10% of the 8 GB floor. Because the pack is default-off and the worker spawns only on
+the first punctuated Persian segment, a default configuration retains no worker memory.
+
+Latency gate: **PASS** — 30-word p95 35–40 ms typical (58.1 ms outlier) ≤ 1.5 s; 100-word
+p95 134–150 ms; load ~3.6–4.2 s; no network required. Memory note: the isolated worker
+(560–582 MiB steady, up to 661 MiB peak) exceeds the original Task 0.4 467.2 MiB / 526.5
+MiB figures, which were measured through the conflicting two-runtime example; the R17
+whole-app follow-up above is the binding Task 4.2 memory check and results in KEEP.
 
 ## 5. Gate decision and follow-ups
 
@@ -166,22 +207,28 @@ default unless later measurements show otherwise.
 - **Persian Horizon-Labs pack APPROVED for Phase 4 only**, as the optional, opt-in,
   asynchronous Persian data package for Phase 4/v1.0 (not an always-on default; Persian
   punctuation remains disabled by default and runs only asynchronously when enabled). It
-  meets the latency gate by a wide margin and its steady-state RSS (467.2 MiB) is below
-  512 MiB. The Phase 0 RSS gate is steady-state `VmRSS`/`rss_kib` after load/warmup; the
-  transient load-time peak `VmHWM` of 526.5 MiB is a Phase 4 risk, not a Phase 0 gate
-  failure.
+  meets the latency gate by a wide margin. Under the R17 follow-up, Task 4.2 replaced the
+  conflicting in-process benchmark with the isolated `mg-asr-fa-punct` worker; its
+  measured incremental memory (560–582 MiB steady; direct combined steady ~658 MiB and
+  direct combined peak ~665 MiB with the ~93 MiB daemon, conservative additive bound
+  ~754 MiB on an 8 GB floor) is accepted as bounded within the realistic whole-app budget
+  because the worker is lazy and the pack is default-off. **Decision: KEEP for v1.0.** The
+  original Phase 0 isolated 512 MiB figure is superseded by this worker-isolation
+  correction and whole-app-budget ruling.
 - **Concerns / follow-ups:**
-  1. **Phase 4 memory risk (not a Phase 0 gate failure):** transient load-time peak RSS
-     (`VmHWM`) reaches 526.5 MiB on this host even though steady-state RSS after
-     load/warmup is 467.2 MiB. Task 4.2 must measure the Persian pack's attributable
-     incremental steady-state and peak RSS against a realistic whole-app budget (baseline
-     app + pack), rather than requiring an impossible whole-app peak ≤ 512 MiB. If the
-     pack's incremental memory cannot be bounded within that realistic budget, exclude
-     the pack from v1.0.
-  2. The Persian spike uses a per-token argmax + end-of-token reconstruction to exercise
-     insert-only timing; Task 4.2 must port the exact reference post-processing and
-     validate against the raw/expected corpus. The benchmark guard already verifies
-     that stripping inserted marks reproduces the original words. The corpus `expected`
+  1. **Resolved in Task 4.2 (R17 follow-up):** the pre-isolation example reported
+     467.2 MiB steady / 526.5 MiB peak; the isolated worker reports 560–582 MiB steady and
+     up to 661 MiB peak across repeats. With the daemon alongside the persistent worker,
+     direct combined steady RSS was ~658.0 MiB and direct combined `VmHWM` ~665.2 MiB
+     (conservative additive upper bound ~754 MiB using the highest prior worker peak). The
+     worker is spawned lazily on the first punctuated Persian segment, so
+     disabled/default-off configurations retain no model memory. Decision: keep the
+     optional pack; packaging (Task 4.3) must install the worker alongside the model and
+     document that enabling it adds roughly 0.6–0.75 GiB of separate-process memory.
+  2. **Resolved in Task 4.2:** the Persian benchmark and production worker share
+     `PersianModel`, the `mg-asr-punct-core::persian` word-boundary label insertion,
+     50-word/8-word-overlap windowing, Persian mark rendering (dash omitted), and
+     `words_equivalent` guard. The corpus `expected`
      values model only deterministic normalization plus insert-only punctuation (Persian)
      and punctuation/casing/`tidy_english` (English); they never expect punctuation-layer
      output to merge/split words, insert ZWNJ, or add tanween/diacritics.

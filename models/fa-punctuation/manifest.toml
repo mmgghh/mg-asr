@@ -7,6 +7,7 @@
 
 [package]
 name = "fa-punctuation"
+version = 1
 language = "fa"
 role = "optional insert-only punctuation (opt-in, asynchronous)"
 license = "Apache-2.0"
@@ -17,8 +18,10 @@ jhu-clsp/mmBERT-small, Apache-2.0), int8 ONNX export (`model_quantized.onnx`).
 License verified from the Hugging Face model card on 2026-12-29.
 """
 
-# id2label from the upstream config.json. The runtime derives labels.json from
-# this table (Task 4.2 expects a `labels.json` beside `model.onnx`).
+# id2label from the upstream config.json; `labels.json` beside this manifest is
+# the committed derived table. The runtime uses `labels.json` when present and
+# otherwise falls back to `[labels]` here (packaging tooling may regenerate it
+# with `labels_json_content`).
 [labels]
 "0" = "0"
 "1" = "."
@@ -27,7 +30,7 @@ License verified from the Hugging Face model card on 2026-12-29.
 "4" = "-"
 "5" = ":"
 
-# Task 4.2 consumes the Persian model directory as: model.onnx,
+# The runtime consumes the Persian model directory as: model.onnx,
 # tokenizer.json, labels.json, manifest.toml. The ONNX graph inputs are
 # `input_ids` (int64 [batch, seq]) and `attention_mask` (int64 [batch, seq]);
 # the output is `logits` (float32 [batch, seq, 6]). Inference prepends the

@@ -15,7 +15,9 @@ use mg_asr_engine::{
     AsrBackend, EngineError, EngineEvent, EngineHandle, EngineMode, NativeBackend, SessionOptions,
     child_backend_from_env,
 };
-use mg_asr_post::{EnglishPunctuator, PostprocPipeline, ProcessedSegment, Punctuator};
+use mg_asr_post::{
+    EnglishPunctuator, PersianPunctuator, PostprocPipeline, ProcessedSegment, Punctuator,
+};
 
 use crate::cli::{BackendArg, FileArgs};
 use crate::export::{build_file_document, render_document, write_atomic};
@@ -139,6 +141,35 @@ fn english_punct_dir() -> Option<PathBuf> {
 pub(crate) fn load_english_punctuator(threads: u16) -> Option<Arc<dyn Punctuator>> {
     let dir = english_punct_dir()?;
     let punct = EnglishPunctuator::load(&dir, threads.max(1)).ok()?;
+    Some(Arc::new(punct) as Arc<dyn Punctuator>)
+}
+
+/// Candidate directory for the optional Persian punctuation pack, or None when
+/// the pack files/labels or worker binary are unavailable (loading is lazy).
+fn persian_punct_dir() -> Option<PathBuf> {
+    if let Some(override_dir) = env::var_os("MG_ASR_FA_PUNCT_DIR").filter(|v| !v.is_empty()) {
+        let dir = PathBuf::from(override_dir);
+        return PersianPunctuator::load(&dir, 2).is_ok().then_some(dir);
+    }
+    for base in model_dir_candidates() {
+        let candidate = base.join("fa-punctuation");
+        if PersianPunctuator::load(&candidate, 2).is_ok() {
+            return Some(candidate);
+        }
+    }
+    let dev_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/fa-punctuation");
+    PersianPunctuator::load(&dev_dir, 2)
+        .is_ok()
+        .then_some(dev_dir)
+}
+
+/// Validate and load the optional Persian punctuator once, or return None on
+/// absent/failed pack. This only validates the pack layout and locates the
+/// worker binary; the ONNX worker starts lazily on first punctuation use.
+/// Runs on the background worker only, so intra-op threads are capped.
+pub(crate) fn load_persian_punctuator(threads: u16) -> Option<Arc<dyn Punctuator>> {
+    let dir = persian_punct_dir()?;
+    let punct = PersianPunctuator::load(&dir, threads.max(1)).ok()?;
     Some(Arc::new(punct) as Arc<dyn Punctuator>)
 }
 

@@ -1,0 +1,22 @@
+[package]
+name = "mg-asr-fa-punct"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Out-of-process ONNX worker for the optional Persian punctuation pack."
+
+[[bin]]
+name = "mg-asr-fa-punct"
+path = "src/main.rs"
+
+[lib]
+name = "mg_asr_fa_punct"
+path = "src/lib.rs"
+
+[dependencies]
+mg-asr-punct-core.workspace = true
+ort.workspace = true
+tokenizers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
