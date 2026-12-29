@@ -8,12 +8,13 @@ use crate::cli::{DaemonArgs, DoctorArgs};
 ///
 /// For foreground mode, `NameTaken` and clean stop both exit 0 so XDG autostart
 /// and optional systemd user units can safely coexist.
-pub fn run_daemon_cmd(args: &DaemonArgs) -> Result<(), String> {
+pub fn run_daemon_cmd(args: &DaemonArgs, debug_transcripts: bool) -> Result<(), String> {
     if args.ensure {
         return crate::commands::ensure_daemon(args);
     }
     let options = DaemonOptions {
         hidden: args.hidden,
+        debug_transcripts,
         handle_signals: true,
         ..DaemonOptions::default()
     };

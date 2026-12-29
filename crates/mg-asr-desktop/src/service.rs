@@ -143,6 +143,8 @@ pub struct DaemonOptions {
     pub prewarm_runtime: bool,
     /// Spawn portal host-app identity registration when a graphical session is plausible.
     pub register_host_app: bool,
+    /// Opt-in `--debug-transcripts`: log finalized transcript text to stderr only.
+    pub debug_transcripts: bool,
     /// Spawn global shortcut listeners automatically in the daemon runner when
     /// `shortcut_hooks` was not explicitly injected (`None`). Defaults to `true`.
     pub enable_shortcuts: bool,
@@ -166,6 +168,7 @@ impl Default for DaemonOptions {
             prewarm_runtime: true,
             register_host_app: true,
             enable_shortcuts: true,
+            debug_transcripts: false,
         }
     }
 }
@@ -207,6 +210,7 @@ struct ServiceInner {
     event_tx: UnboundedSender<String>,
     event_rx: Mutex<Option<UnboundedReceiver<String>>>,
     hidden: bool,
+    debug_transcripts: bool,
 }
 
 /// Cloneable handle to the daemon service state and operations.
@@ -262,23 +266,33 @@ fn load_english_punctuator_once(threads: u16) -> Option<Arc<dyn mg_asr_post::Pun
         .map(|p| Arc::new(p) as Arc<dyn mg_asr_post::Punctuator>)
 }
 
-pub(crate) fn persian_punct_dir() -> Option<PathBuf> {
+/// Locate a structurally valid optional Persian punctuation pack directory
+/// (without requiring the isolated worker binary). Loading remains lazy.
+pub(crate) fn persian_pack_dir() -> Option<PathBuf> {
     if let Some(override_dir) = env::var_os("MG_ASR_FA_PUNCT_DIR").filter(|v| !v.is_empty()) {
         let dir = PathBuf::from(override_dir);
-        // Require both the pack layout/labels and the worker binary; loading is
-        // lazy (no model hash, no worker spawn).
-        return PersianPunctuator::load(&dir, 2).is_ok().then_some(dir);
+        return PersianPunctuator::is_available(&dir).then_some(dir);
     }
     for base in model_dir_candidates() {
         let candidate = base.join("fa-punctuation");
-        if PersianPunctuator::load(&candidate, 2).is_ok() {
+        if PersianPunctuator::is_available(&candidate) {
             return Some(candidate);
         }
     }
     let dev_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/fa-punctuation");
-    PersianPunctuator::load(&dev_dir, 2)
-        .is_ok()
-        .then_some(dev_dir)
+    PersianPunctuator::is_available(&dev_dir).then_some(dev_dir)
+}
+
+/// Whether the isolated `mg-asr-fa-punct` worker executable is locatable.
+pub(crate) fn persian_worker_available() -> bool {
+    mg_asr_post::punctuation::persian::worker_binary_path().is_some()
+}
+
+/// Usable optional Persian punctuation pack: pack layout plus isolated worker
+/// presence. Loading is lazy (no model hash, no worker spawn here).
+pub(crate) fn persian_punct_dir() -> Option<PathBuf> {
+    let dir = persian_pack_dir()?;
+    PersianPunctuator::load(&dir, 2).is_ok().then_some(dir)
 }
 
 fn load_persian_punctuator_once(threads: u16) -> Option<Arc<dyn mg_asr_post::Punctuator>> {
@@ -417,6 +431,7 @@ impl DaemonService {
         let capture = options.capture_factory;
         let postproc_override = options.postproc_resources;
         let initial_engine = options.engine;
+        let shortcut_defaults = config.shortcuts.clone();
         let config_for_factory = config.clone();
         let flag_for_factory = Arc::clone(&english_loaded_flag);
         let persian_flag_for_factory = Arc::clone(&persian_loaded_flag);
@@ -469,14 +484,16 @@ impl DaemonService {
                 last_copy_last_status: Mutex::new(None),
                 session_delivery_intent: Arc::new(Mutex::new(DeliveryIntent::None)),
                 notifier,
-                shortcut_hooks: options
-                    .shortcut_hooks
-                    .unwrap_or_else(|| Arc::new(DefaultShortcutHooks) as Arc<dyn ShortcutHooks>),
+                shortcut_hooks: options.shortcut_hooks.unwrap_or_else(|| {
+                    Arc::new(DefaultShortcutHooks::new(&shortcut_defaults))
+                        as Arc<dyn ShortcutHooks>
+                }),
                 english_loaded: english_loaded_flag,
                 persian_loaded: persian_loaded_flag,
                 event_tx,
                 event_rx: Mutex::new(Some(event_rx)),
                 hidden: options.hidden,
+                debug_transcripts: options.debug_transcripts,
             }),
         }
     }
@@ -524,6 +541,7 @@ impl DaemonService {
                     Arc::clone(&self.inner.delivery_hooks),
                     Arc::clone(&self.inner.notifier),
                     Arc::clone(&self.inner.session_delivery_intent),
+                    self.inner.debug_transcripts,
                 );
                 state.bridge_stop = Some(stop_tx);
                 state.bridge_join = Some(join);
@@ -828,6 +846,7 @@ fn shutdown_service_inner(inner: &ServiceInner) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_event_bridge(
     runtime: &Arc<RuntimeHandle>,
     event_tx: UnboundedSender<String>,
@@ -835,6 +854,7 @@ fn spawn_event_bridge(
     delivery_hooks: Arc<dyn DeliveryHooks>,
     notifier: Arc<dyn DeliveryNotifier>,
     delivery_intent: Arc<Mutex<DeliveryIntent>>,
+    debug_transcripts: bool,
 ) -> (Sender<()>, JoinHandle<()>) {
     let events = runtime.events().clone();
     let initial_phase = runtime.snapshot().phase;
@@ -865,6 +885,11 @@ fn spawn_event_bridge(
                                 }
                             }
                             RuntimeEvent::Finished { text, delivery } => {
+                                let debug = debug_transcripts
+                                    || mg_asr_core::logging::debug_transcripts_enabled();
+                                mg_asr_core::logging::emit_debug_transcript(
+                                    "daemon", text, debug,
+                                );
                                 let text = text.clone();
                                 let intent = *delivery;
                                 let hooks = Arc::clone(&delivery_hooks);
@@ -914,8 +939,26 @@ fn phase_slug(phase: SessionPhase) -> &'static str {
     }
 }
 
-pub(crate) struct DefaultShortcutHooks;
+pub(crate) struct DefaultShortcutHooks {
+    config: mg_asr_core::ShortcutConfig,
+}
+
+impl DefaultShortcutHooks {
+    pub(crate) fn new(config: &mg_asr_core::ShortcutConfig) -> Self {
+        Self {
+            config: config.clone(),
+        }
+    }
+}
+
 impl ShortcutHooks for DefaultShortcutHooks {
+    fn bindings(&self) -> Vec<Value> {
+        crate::shortcuts::reports_to_json(&crate::shortcuts::initial_reports(
+            &self.config,
+            crate::shortcuts::report::BACKEND_UNAVAILABLE,
+        ))
+    }
+
     fn warnings(&self) -> Vec<String> {
         vec![crate::shortcuts::manual_shortcut_instructions().to_owned()]
     }

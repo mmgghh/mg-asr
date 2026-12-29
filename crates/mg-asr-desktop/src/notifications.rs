@@ -35,7 +35,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn notice(body: &str, is_error: bool) -> DeliveryNotice {
+/// Construct a notification from a compile-time fixed body string.
+fn notice(body: &'static str, is_error: bool) -> DeliveryNotice {
     DeliveryNotice {
         title: NOTIFICATION_TITLE.to_owned(),
         body: body.to_owned(),

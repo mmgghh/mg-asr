@@ -317,7 +317,7 @@ fn write_stdout(text: &str) -> Result<(), String> {
         .map_err(|err| format!("failed to write transcript to stdout: {err}"))
 }
 
-pub fn run(args: &FileArgs) -> Result<(), String> {
+pub fn run(args: &FileArgs, debug_transcripts: bool) -> Result<(), String> {
     let language: Language = args.lang.into();
     let env_backend = backend_env_value()?;
     let backend_kind = resolve_backend_kind(args.backend, env_backend.as_deref())?;
@@ -376,6 +376,9 @@ pub fn run(args: &FileArgs) -> Result<(), String> {
         &collector.processed,
     );
     let rendered = render_document(&document, args.format)?;
+
+    // Opt-in debug logging is stderr-only; normal output/export is unchanged.
+    mg_asr_core::logging::emit_debug_transcript("file", &document.text, debug_transcripts);
 
     match args.output.as_deref() {
         None => write_stdout(&rendered),

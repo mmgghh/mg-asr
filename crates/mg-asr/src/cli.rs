@@ -11,6 +11,10 @@ use mg_asr_core::Language;
     about = "Speech recognition built on TinyASR"
 )]
 pub struct Cli {
+    /// Log transcript text to stderr only (opt-in; disabled by default).
+    #[arg(long, global = true)]
+    pub debug_transcripts: bool,
+
     /// Subcommand to run; without one, `mg-asr` opens the TUI.
     #[command(subcommand)]
     pub command: Option<Commands>,

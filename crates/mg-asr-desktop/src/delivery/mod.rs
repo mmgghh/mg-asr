@@ -560,12 +560,7 @@ pub fn system_delivery_hooks(clipboard: Arc<dyn ClipboardSink>) -> Arc<DeliveryM
 /// Sanitize an error string into a bounded single-line non-transcript message.
 /// Any verbatim occurrence of `secret_text` (transcript) is replaced before output.
 pub(crate) fn sanitize_error_detail(raw: &str, secret_text: Option<&str>) -> String {
-    let mut s = raw.to_owned();
-    if let Some(secret) = secret_text.filter(|t| !t.is_empty())
-        && s.contains(secret)
-    {
-        s = s.replace(secret, "<redacted>");
-    }
+    let s = mg_asr_core::logging::redact_sensitive_text(raw, secret_text);
     let cleaned: String = s
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })

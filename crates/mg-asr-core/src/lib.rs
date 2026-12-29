@@ -6,6 +6,7 @@ pub mod config;
 pub mod export;
 pub mod input;
 pub mod language;
+pub mod logging;
 pub mod paths;
 pub mod session;
 pub mod settings;
@@ -25,6 +26,10 @@ pub use export::{
 };
 pub use input::{InputDevice, InputKind, InputSource};
 pub use language::Language;
+pub use logging::{
+    debug_transcripts_enabled, emit_debug_transcript, log_debug_transcript_if_enabled,
+    redact_sensitive_text, set_debug_transcripts,
+};
 pub use paths::{config_path, config_path_from, ensure_state_dir, state_dir, state_dir_from};
 pub use session::{
     DeliveryIntent, EngineSettings, RuntimeCommand, RuntimeError, RuntimeEvent, SegmentView,

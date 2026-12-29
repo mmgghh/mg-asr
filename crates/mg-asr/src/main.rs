@@ -12,29 +12,15 @@ use cli::{Cli, Commands};
 
 /// Install a payload-free panic hook so caught third-party panics never print transcript text.
 fn install_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
-        let thread = std::thread::current();
-        let thread_name = thread.name().unwrap_or("<unnamed>");
-        match info.location() {
-            Some(location) => eprintln!(
-                "mg-asr: internal panic on thread '{thread_name}' at {}:{}:{}",
-                location.file(),
-                location.line(),
-                location.column()
-            ),
-            None => {
-                eprintln!("mg-asr: internal panic on thread '{thread_name}' at unknown location");
-            }
-        }
-    }));
+    mg_asr_core::logging::install_payload_free_panic_hook("mg-asr");
 }
 
-fn run_command(command: Option<Commands>) -> Result<(), String> {
+fn run_command(debug_transcripts: bool, command: Option<Commands>) -> Result<(), String> {
     match command {
         None => tui_cmd::run(&cli::TuiArgs::default()),
-        Some(Commands::File(args)) => file_cmd::run(&args),
+        Some(Commands::File(args)) => file_cmd::run(&args, debug_transcripts),
         Some(Commands::Tui(args)) => tui_cmd::run(&args),
-        Some(Commands::Daemon(args)) => daemon_cmd::run_daemon_cmd(&args),
+        Some(Commands::Daemon(args)) => daemon_cmd::run_daemon_cmd(&args, debug_transcripts),
         Some(Commands::Toggle(args)) => commands::toggle(&args),
         Some(Commands::Stop) => commands::stop(),
         Some(Commands::Cancel) => commands::cancel(),
@@ -46,7 +32,9 @@ fn run_command(command: Option<Commands>) -> Result<(), String> {
 
 fn main() -> ExitCode {
     install_panic_hook();
-    match run_command(Cli::parse().command) {
+    let cli = Cli::parse();
+    mg_asr_core::logging::set_debug_transcripts(cli.debug_transcripts);
+    match run_command(cli.debug_transcripts, cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("mg-asr: {message}");
