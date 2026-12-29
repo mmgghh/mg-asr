@@ -4,8 +4,23 @@
 //! `MG_ASR_MODEL_DIR`, `$XDG_DATA_HOME/mg-asr/models/` (falling back to
 //! `$HOME/.local/share/mg-asr/models/`), `/usr/share/mg-asr/models`, then
 //! `/usr/local/share/tinyasr/models`.
+//!
+//! Config and state paths use `$XDG_CONFIG_HOME/mg-asr/config.toml` and
+//! `$XDG_STATE_HOME/mg-asr` with `$HOME/.config` and `$HOME/.local/state` fallbacks.
 
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+
+/// Application directory name beneath XDG base directories.
+pub const APP_DIR_NAME: &str = "mg-asr";
+
+/// Config file name inside `$XDG_CONFIG_HOME/mg-asr/`.
+pub const CONFIG_FILE_NAME: &str = "config.toml";
+
+/// Unix permission mode required for the `mg-asr` state directory.
+#[cfg(unix)]
+pub const STATE_DIR_MODE: u32 = 0o700;
 
 /// Environment variable that overrides model directory discovery.
 pub const MODEL_DIR_ENV: &str = "MG_ASR_MODEL_DIR";
@@ -88,6 +103,106 @@ pub fn resolve_model_file(name: impl AsRef<Path>) -> Option<PathBuf> {
     resolve_model_file_from(&model_dir_candidates(), name)
 }
 
+fn non_empty_path(path: Option<&Path>) -> Option<&Path> {
+    path.filter(|p| !p.as_os_str().is_empty())
+}
+
+fn env_dir(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Config file path: `$XDG_CONFIG_HOME/mg-asr/config.toml`, falling back to
+/// `$HOME/.config/mg-asr/config.toml`. Empty XDG variables count as unset.
+pub fn config_path() -> PathBuf {
+    config_path_from(
+        env_dir("XDG_CONFIG_HOME").as_deref(),
+        env_dir("HOME").as_deref(),
+    )
+}
+
+/// Pure variant of [`config_path`] taking explicit environment values.
+pub fn config_path_from(xdg_config_home: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    let base = non_empty_path(xdg_config_home)
+        .map(Path::to_path_buf)
+        .or_else(|| non_empty_path(home).map(|h| h.join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"));
+    base.join(APP_DIR_NAME).join(CONFIG_FILE_NAME)
+}
+
+fn state_dir_current() -> PathBuf {
+    state_dir_from(
+        env_dir("XDG_STATE_HOME").as_deref(),
+        env_dir("HOME").as_deref(),
+    )
+}
+
+/// Pure variant of [`state_dir`] path computation taking explicit environment
+/// values (`$XDG_STATE_HOME/mg-asr` falling back to `$HOME/.local/state/mg-asr`).
+/// Does not create directories.
+pub fn state_dir_from(xdg_state_home: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    let base = non_empty_path(xdg_state_home)
+        .map(Path::to_path_buf)
+        .or_else(|| non_empty_path(home).map(|h| h.join(".local").join("state")))
+        .unwrap_or_else(|| PathBuf::from(".local/state"));
+    base.join(APP_DIR_NAME)
+}
+
+/// State directory path: `$XDG_STATE_HOME/mg-asr`, falling back to
+/// `$HOME/.local/state/mg-asr`.
+///
+/// Also creates the `mg-asr` directory (and missing ancestors) best-effort and
+/// enforces Unix mode `0700` on the `mg-asr` directory itself. Parent directories
+/// are never chmodded. Call [`ensure_state_dir`] when I/O errors must be surfaced.
+pub fn state_dir() -> PathBuf {
+    let dir = state_dir_current();
+    let _ = ensure_private_dir(&dir);
+    dir
+}
+
+/// Like [`state_dir`], but returns `io::Result` instead of ignoring I/O errors
+/// encountered while creating or securing the directory.
+pub fn ensure_state_dir() -> io::Result<PathBuf> {
+    let dir = state_dir_current();
+    ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
+fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    match fs::metadata(dir) {
+        Ok(meta) if !meta.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                format!("state path {} is not a directory", dir.display()),
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            create_dir_all_private(dir)?;
+        }
+        Err(err) => return Err(err),
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(STATE_DIR_MODE))?;
+    }
+    Ok(())
+}
+
+fn create_dir_all_private(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(STATE_DIR_MODE);
+    }
+    builder.create(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +281,25 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn config_and_state_paths_prefer_xdg_then_home() {
+        assert_eq!(
+            config_path_from(Some(Path::new("/xdg-cfg")), Some(Path::new("/home/u"))),
+            PathBuf::from("/xdg-cfg/mg-asr/config.toml")
+        );
+        assert_eq!(
+            config_path_from(Some(Path::new("")), Some(Path::new("/home/u"))),
+            PathBuf::from("/home/u/.config/mg-asr/config.toml")
+        );
+        assert_eq!(
+            state_dir_from(Some(Path::new("/xdg-state")), Some(Path::new("/home/u"))),
+            PathBuf::from("/xdg-state/mg-asr")
+        );
+        assert_eq!(
+            state_dir_from(Some(Path::new("")), Some(Path::new("/home/u"))),
+            PathBuf::from("/home/u/.local/state/mg-asr")
+        );
     }
 }
