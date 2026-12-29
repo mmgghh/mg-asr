@@ -862,3 +862,152 @@ fn system_output_returns_not_implemented_in_phase2() {
         other => panic!("expected NotImplemented for named SystemOutput, got {other:?}"),
     }
 }
+
+fn drain_until_disconnect(rx: &Receiver<AudioEvent>) -> Vec<AudioEvent> {
+    let mut events = Vec::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(event) => events.push(event),
+            Err(RecvTimeoutError::Disconnected) => return events,
+            Err(RecvTimeoutError::Timeout) => panic!(
+                "capture channel did not disconnect; stalled after {} events",
+                events.len()
+            ),
+        }
+    }
+}
+
+fn run_stalled_consumer_regression(chunk_count: usize, tag: &str) {
+    let _lock = lock_tests();
+    let fake = FakeAudio::new(tag);
+    fake.add_pw_record();
+    fake.write_state("info", &pipewire_info("mic0"));
+
+    // Exact payload of `chunk_count` 100 ms chunks with distinct values per chunk.
+    let samples = sample_pattern(chunk_count * 1_600);
+    let pcm = fake.write_pcm("burst.s16le", &samples);
+    let _env = EnvGuard::set(&[
+        ("PATH", fake.bin_path()),
+        ("FAKE_STATE_DIR", fake.state_dir.as_os_str()),
+        ("FAKE_PCM_FILE", pcm.as_os_str()),
+        ("FAKE_REC_MODE", OsStr::new("once_exit")),
+        ("FAKE_EXIT_CODE", OsStr::new("0")),
+    ]);
+
+    let (handle, rx) = spawn_capture(InputSource::Microphone { device: None })
+        .expect("spawn burst capture that exits after writing");
+
+    // Let the 64-slot channel fill and the child finish/close, while consumer
+    // holds rx without reading past the old 500 ms terminal-send cap and 200 ms drain cap.
+    std::thread::sleep(Duration::from_millis(1_100));
+
+    let events = drain_until_disconnect(&rx);
+    assert_eq!(
+        events.len(),
+        chunk_count + 1,
+        "expected {chunk_count} chunks followed by one SourceLost, got {} events",
+        events.len()
+    );
+    for (idx, event) in events[..chunk_count].iter().enumerate() {
+        match event {
+            AudioEvent::Chunk(chunk) => {
+                assert_amplitudes(chunk, &samples[idx * 1_600..(idx + 1) * 1_600])
+            }
+            other => panic!("event {idx}: expected Chunk, got {other:?}"),
+        }
+    }
+    match &events[chunk_count] {
+        AudioEvent::SourceLost(message) => {
+            assert!(!message.trim().is_empty());
+            assert_no_control_chars(message);
+        }
+        other => panic!("final event must be SourceLost after all chunks, got {other:?}"),
+    }
+
+    let pid = read_pid_file(&fake.pid_file("pw-record"));
+    assert_reaped(pid);
+    handle.stop();
+}
+
+#[test]
+fn terminal_event_not_dropped_when_channel_full_and_consumer_stalled() {
+    // Exactly 64 chunks fill the 64-slot channel with zero tail left in the pipe:
+    // reader finishes and exits, leaving SourceLost to be sent into a full channel.
+    run_stalled_consumer_regression(64, "stall-exact-cap");
+}
+
+#[test]
+fn burst_tail_chunks_not_dropped_when_consumer_stalls_past_drain_window() {
+    // 80 chunks exceed the 64-slot channel: the tail must not be discarded under
+    // consumer backpressure, and SourceLost must follow every chunk in order.
+    run_stalled_consumer_regression(80, "stall-burst-tail");
+}
+
+#[test]
+fn stop_and_drop_return_promptly_with_full_channel_and_non_reading_consumer() {
+    let _lock = lock_tests();
+    let fake = FakeAudio::new("full-channel-stop");
+    fake.add_pw_record();
+    fake.write_state("info", &pipewire_info("mic0"));
+    let samples = sample_pattern(1_600);
+    let pcm = fake.write_pcm("loop.s16le", &samples);
+    let _env = EnvGuard::set(&[
+        ("PATH", fake.bin_path()),
+        ("FAKE_STATE_DIR", fake.state_dir.as_os_str()),
+        ("FAKE_PCM_FILE", pcm.as_os_str()),
+    ]);
+
+    // Intentional stop while channel is full and consumer is not reading.
+    let (handle, rx) = spawn_capture(InputSource::Microphone { device: None })
+        .expect("spawn continuous capture for stop test");
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(
+        !rx.is_empty(),
+        "channel should contain buffered chunks before stop"
+    );
+    let start = Instant::now();
+    handle.stop();
+    let stop_elapsed = start.elapsed();
+    assert!(
+        stop_elapsed < Duration::from_secs(1),
+        "stop must stay prompt under full-channel backpressure, took {stop_elapsed:?}"
+    );
+    let pid = read_pid_file(&fake.pid_file("pw-record"));
+    assert_reaped(pid);
+    assert_receiver_disconnects(&rx);
+    drop(rx);
+
+    // Drop (without stop) while consumer still holds rx open and unread.
+    let (handle2, rx2) = spawn_capture(InputSource::Microphone { device: None })
+        .expect("spawn continuous capture for drop test");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rx2.len() < 64 {
+        assert!(
+            Instant::now() < deadline,
+            "channel did not fill to capacity before drop (len={})",
+            rx2.len()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid_path = fake.pid_file("pw-record");
+    let pid2 = {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let candidate = read_pid_file(&pid_path);
+            if candidate != pid {
+                break candidate;
+            }
+            assert!(Instant::now() < deadline, "second capture pid not written");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let start = Instant::now();
+    drop(handle2);
+    let drop_elapsed = start.elapsed();
+    assert!(
+        drop_elapsed < Duration::from_secs(1),
+        "drop must stay prompt under full-channel backpressure, took {drop_elapsed:?}"
+    );
+    assert_reaped(pid2);
+    drop(rx2);
+}

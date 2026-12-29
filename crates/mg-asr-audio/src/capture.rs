@@ -4,16 +4,19 @@
 //! arbitrary read boundaries, converts to `f32` via `i16 / 32768.0`, and emits
 //! 1,600-sample (100 ms at 16 kHz) chunks. Stderr is drained concurrently with a
 //! bounded in-memory tail (never logged). A monitor thread polls child exit:
-//! unexpected exit emits one `SourceLost` after draining buffered chunks, never
-//! reconnects or switches devices, and reaps the child. `CaptureHandle::stop` (and
-//! `Drop`) kills the child's process group, reaps the child, and joins threads.
+//! unexpected exit emits one `SourceLost` after all complete buffered chunks have
+//! been sent (even when the consumer pauses and the channel fills), never drops
+//! buffered chunks or the terminal event under backpressure, never reconnects or
+//! switches devices, and reaps the child. Sends use short `send_timeout` slices
+//! that check `stop`, so `CaptureHandle::stop` (and `Drop`) still kills the child's
+//! process group, reaps the child, and joins all threads promptly under backpressure.
 
 use std::io::{ErrorKind, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, bounded};
 use mg_asr_core::input::InputSource;
@@ -379,21 +382,14 @@ fn send_chunk(
 }
 
 fn send_terminal(tx: &Sender<AudioEvent>, event: AudioEvent, stop: &AtomicBool) {
-    let mut pending = Some(event);
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while let Some(ev) = pending {
+    let mut pending = event;
+    loop {
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .unwrap_or_default();
-        if remaining.is_zero() {
-            return;
-        }
-        match tx.send_timeout(ev, remaining.min(Duration::from_millis(50))) {
+        match tx.send_timeout(pending, Duration::from_millis(50)) {
             Ok(()) => return,
-            Err(SendTimeoutError::Timeout(returned)) => pending = Some(returned),
+            Err(SendTimeoutError::Timeout(returned)) => pending = returned,
             Err(SendTimeoutError::Disconnected(_)) => return,
         }
     }
@@ -437,14 +433,16 @@ fn monitor_child_exit(
                     return;
                 }
                 // Child is reaped by try_wait. Kill any orphaned group members so
-                // stdout closes once kernel-buffered bytes are drained, letting the
-                // reader deliver all final complete chunks before SourceLost.
+                // stdout closes once kernel-buffered bytes are drained, then wait
+                // without a time cutoff for the reader to push all complete buffered
+                // chunks into the channel. The reader only aborts on EOF, `stop`,
+                // channel disconnect, or fatal read error, so backpressure never
+                // discards chunks. `stop` still interrupts this wait in <=5 ms.
                 kill_process_group(child_id);
-                let deadline = Instant::now() + Duration::from_millis(200);
-                while !reader_done.load(Ordering::SeqCst)
-                    && !stop.load(Ordering::SeqCst)
-                    && Instant::now() < deadline
-                {
+                while !reader_done.load(Ordering::SeqCst) {
+                    if stop.load(Ordering::SeqCst) || terminal.load(Ordering::SeqCst) {
+                        return;
+                    }
                     thread::sleep(Duration::from_millis(5));
                 }
 
