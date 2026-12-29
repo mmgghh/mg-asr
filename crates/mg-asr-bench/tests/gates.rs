@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use mg_asr_bench::gates::{
     GateReport, REQUIRED_REGRESSION_LANGUAGES, REQUIRED_SCENARIO_IDS, THRESHOLDS,
-    evaluate_scenario_file,
+    evaluate_scenario_file, report_to_json,
 };
 use serde_json::{Value, json};
 
@@ -760,5 +760,187 @@ fn gates_cli_emits_machine_readable_report_and_exit_codes() {
     assert!(
         !output.stderr.is_empty(),
         "malformed input should report a diagnostic on stderr"
+    );
+}
+
+#[test]
+fn unknown_scenario_ids_and_duplicate_corpus_languages_are_shape_errors() {
+    let workspace = TempWorkspace::new("unknown-shape");
+    write_corpus(&workspace);
+
+    let mut unknown = baseline_document(true);
+    unknown["scenarios"]
+        .as_array_mut()
+        .expect("scenarios array")
+        .push(json!({
+            "id": "desktop-typo-cell",
+            "kind": "desktop_session",
+            "platform": "GNOME 48 / Debian 13",
+            "session_type": "wayland",
+            "binary_hash": "sha256:test",
+            "settings": {"installed_package": "mg-asr"},
+            "status": "PASS",
+            "metrics": {},
+            "evidence": ["test-evidence"]
+        }));
+    let path = workspace.write("unknown-id.json", &serde_json::to_string(&unknown).unwrap());
+    let err = evaluate_scenario_file(&path).expect_err("unknown scenario id must error");
+    assert!(err.to_string().contains("unknown id"), "{err}");
+
+    let mut duplicate_corpus = baseline_document(true);
+    duplicate_corpus["regression_corpora"]
+        .as_array_mut()
+        .expect("corpora array")
+        .push(json!({"language": "en", "path": "en-2.jsonl"}));
+    let path = workspace.write(
+        "duplicate-corpus.json",
+        &serde_json::to_string(&duplicate_corpus).unwrap(),
+    );
+    let err = evaluate_scenario_file(&path).expect_err("duplicate corpus language must error");
+    assert!(err.to_string().contains("duplicate"), "{err}");
+
+    let mut unsupported_corpus = baseline_document(true);
+    unsupported_corpus["regression_corpora"][0]["language"] = json!("de");
+    let path = workspace.write(
+        "unsupported-corpus.json",
+        &serde_json::to_string(&unsupported_corpus).unwrap(),
+    );
+    let err = evaluate_scenario_file(&path).expect_err("unsupported corpus language must error");
+    assert!(err.to_string().contains("unsupported"), "{err}");
+}
+
+#[test]
+fn regression_corpus_rejects_bad_lines_and_missing_files() {
+    let workspace = TempWorkspace::new("corpus-shape");
+    let pass_doc = baseline_document(true);
+
+    // Missing corpus file -> gate reason, not panic.
+    let missing = workspace.write(
+        "missing-corpus.json",
+        &serde_json::to_string(&pass_doc).unwrap(),
+    );
+    let report = evaluate_scenario_file(&missing).expect("shape valid");
+    assert_fails_with(&report, "regression_corpus_error");
+
+    // Missing id/language, language mismatch, empty raw/expected, duplicate id.
+    workspace.write(
+        "en.jsonl",
+        &[
+            r#"{"language":"en","raw":"hello","expected":"Hello."}"#,
+            r#"{"id":"en-2","language":"fa","raw":"hello","expected":"Hello."}"#,
+            r#"{"id":"en-3","language":"en","raw":"","expected":"Hello."}"#,
+            r#"{"id":"en-4","language":"en","raw":"hello","expected":"Hello."}"#,
+            r#"{"id":"en-4","language":"en","raw":"hello","expected":"Hello."}"#,
+        ]
+        .join("\n"),
+    );
+    workspace.write(
+        "fa.jsonl",
+        r#"{"id":"fa-1","language":"fa","raw":"سلام دنیا","expected":"سلام دنیا."}"#,
+    );
+    let report = evaluate(&workspace, &pass_doc);
+    assert_fails_with(&report, "regression_corpus_error");
+    let messages: Vec<&str> = report
+        .reasons
+        .iter()
+        .map(|reason| reason.message.as_str())
+        .collect();
+    assert!(
+        messages.iter().any(|m| m.contains("missing id")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("has language 'fa'")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("empty raw or expected")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("duplicate case id")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn regression_gate_runs_actual_normalization_and_rejects_unchanged_evidence() {
+    let workspace = TempWorkspace::new("corpus-pipeline");
+    let pass_doc = baseline_document(true);
+    workspace.write(
+        "en.jsonl",
+        r#"{"id":"en-1","language":"en","raw":"hello world","expected":"Hello world."}"#,
+    );
+
+    // Raw/expected are word-equivalent under the static check, but the real
+    // Persian normalization layer unifies Arabic kaf to Persian keheh. The gate
+    // must detect that pipeline execution changed the word sequence.
+    workspace.write(
+        "fa.jsonl",
+        r#"{"id":"fa-1","language":"fa","raw":"كتاب","expected":"كتاب."}"#,
+    );
+    let report = evaluate(&workspace, &pass_doc);
+    assert_fails_with(&report, "regression_normalization_changed_words");
+    assert_fails_with(&report, "regression_word_sequence_changed");
+
+    // expected == raw is not accepted as evidence that post-processing ran.
+    workspace.write(
+        "fa.jsonl",
+        r#"{"id":"fa-1","language":"fa","raw":"سلام دنیا","expected":"سلام دنیا"}"#,
+    );
+    let report = evaluate(&workspace, &pass_doc);
+    assert_fails_with(&report, "regression_case_unchanged");
+}
+
+#[test]
+fn invalid_metric_values_fail_cleanly() {
+    let workspace = TempWorkspace::new("invalid-metrics");
+    write_corpus(&workspace);
+
+    let mut negative = baseline_document(true);
+    scenario_mut(&mut negative, "stream-en")["metrics"]["rtf"] = json!({"p50": -0.1, "p95": 0.2});
+    assert_fails_with(&evaluate(&workspace, &negative), "invalid_metric");
+
+    let mut reversed = baseline_document(true);
+    scenario_mut(&mut reversed, "stream-en")["metrics"]["final_latency_ms"] =
+        json!({"p50": 400.0, "p95": 300.0});
+    assert_fails_with(&evaluate(&workspace, &reversed), "invalid_metric");
+
+    let baseline = baseline_document(true);
+    let raw = serde_json::to_string(&baseline).unwrap();
+    let non_finite_raw = raw.replace("\"p95\":0.35", "\"p95\":1e999");
+    assert_ne!(raw, non_finite_raw, "non-finite replacement must apply");
+    // Parse/validation of non-finite JSON must never pass the gate.
+    let path = workspace.write("non-finite.json", &non_finite_raw);
+    match evaluate_scenario_file(&path) {
+        Ok(report) => assert_fails_with(&report, "invalid_metric"),
+        Err(err) => assert!(!err.to_string().is_empty()),
+    }
+}
+
+#[test]
+fn gate_report_does_not_echo_settings_notes_or_corpus_text() {
+    let workspace = TempWorkspace::new("report-privacy");
+    let sentinel = "GATE_REPORT_PRIVATE_SENTINEL_42B7";
+    workspace.write(
+        "en.jsonl",
+        &format!(
+            "{{\"id\":\"en-1\",\"language\":\"en\",\"raw\":\"hello {sentinel}\",\"expected\":\"Hello {sentinel}.\"}}\n"
+        ),
+    );
+    workspace.write(
+        "fa.jsonl",
+        r#"{"id":"fa-1","language":"fa","raw":"سلام دنیا","expected":"سلام دنیا."}"#,
+    );
+
+    let mut doc = baseline_document(true);
+    scenario_mut(&mut doc, "stream-en")["settings"]["note"] = json!(sentinel);
+    scenario_mut(&mut doc, "stream-en")["notes"] = json!(sentinel);
+    let report = evaluate(&workspace, &doc);
+    assert_passes(&report);
+    let json = report_to_json(&report).expect("report json");
+    assert!(
+        !json.contains(sentinel),
+        "gate report echoed settings/notes/corpus text: {json}"
     );
 }

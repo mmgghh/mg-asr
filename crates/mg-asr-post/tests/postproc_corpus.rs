@@ -222,3 +222,87 @@ fn ids_are_unique_across_languages() {
         );
     }
 }
+
+fn dev_pack_dir(subdir: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../models")
+        .join(subdir)
+}
+
+#[test]
+#[ignore = "requires the English punctuation pack (MG_ASR_EN_PUNCT_DIR or models/en-punctuation)"]
+fn real_model_english_corpus_preserves_word_sequences() {
+    use mg_asr_post::{EnglishPunctuator, Punctuator, normalize, words_equivalent};
+
+    let dir = std::env::var_os("MG_ASR_EN_PUNCT_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dev_pack_dir("en-punctuation"));
+    if !EnglishPunctuator::is_available(&dir) {
+        eprintln!(
+            "skipping real-model English corpus test: pack missing at {}",
+            dir.display()
+        );
+        return;
+    }
+    let punct = EnglishPunctuator::load(&dir, 2).expect("load English punctuator");
+    let lines = load("en.jsonl");
+    let mut checked = 0usize;
+    for line in &lines {
+        let input = normalize(mg_asr_core::Language::En, &line.raw);
+        let out = punct.punctuate(&input).expect("punctuate corpus case");
+        assert!(
+            words_equivalent(&line.raw, &out),
+            "real-model English punctuation changed words for {}: {out}",
+            line.id
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 20,
+        "expected >=20 English cases, checked {checked}"
+    );
+}
+
+#[test]
+#[ignore = "requires the Persian punctuation pack and mg-asr-fa-punct worker on disk"]
+fn real_model_persian_corpus_preserves_word_sequences() {
+    use std::time::Duration;
+
+    use mg_asr_post::{PersianPunctuator, Punctuator, normalize, words_equivalent};
+
+    let dir = std::env::var_os("MG_ASR_FA_PUNCT_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dev_pack_dir("fa-punctuation"));
+    if !PersianPunctuator::is_available(&dir) {
+        eprintln!(
+            "skipping real-model Persian corpus test: pack missing at {}",
+            dir.display()
+        );
+        return;
+    }
+    let punct = PersianPunctuator::load_with_timeouts(
+        &dir,
+        2,
+        Duration::from_secs(120),
+        Duration::from_secs(5),
+    )
+    .expect("load Persian punctuator");
+    let lines = load("fa.jsonl");
+    let mut checked = 0usize;
+    for line in &lines {
+        let input = normalize(mg_asr_core::Language::Fa, &line.raw);
+        let out = punct.punctuate(&input).expect("punctuate corpus case");
+        assert!(
+            words_equivalent(&line.raw, &out),
+            "real-model Persian punctuation changed words for {}: {out}",
+            line.id
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 20,
+        "expected >=20 Persian cases, checked {checked}"
+    );
+}

@@ -3,15 +3,18 @@
 //! The evaluator reads the recorded scenario JSON (`bench/scenarios/v1.0.json`
 //! for this release) and regression corpora, checks every threshold in
 //! [`THRESHOLDS`], and rejects missing required scenarios as well as any
-//! scenario marked `FAIL`, `NOT RUN`, or `UNKNOWN`. It never runs models,
-//! hardware, D-Bus, or desktop probes itself and is deterministic for default
-//! workspace tests.
+//! scenario marked `FAIL`, `NOT RUN`, or `UNKNOWN`. It applies the deterministic
+//! `mg-asr-post` normalization/English tidy helpers to each corpus case, but
+//! never loads neural models, hardware, D-Bus, or desktop probes itself and is
+//! deterministic for default workspace tests.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use mg_asr_core::Language;
+use mg_asr_post::normalize;
 use mg_asr_punct_core::words_equivalent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -331,6 +334,8 @@ pub struct GateReport {
 struct CorpusCase {
     #[serde(default)]
     id: String,
+    #[serde(default)]
+    language: String,
     raw: String,
     expected: String,
 }
@@ -408,9 +413,13 @@ fn validate_document(document: &ScenarioDocument) -> Result<(), GateError> {
                 scenario.id
             )));
         }
-        if let Some(expected) = ScenarioKind::expected_for_id(&scenario.id)
-            && scenario.kind != expected
-        {
+        let Some(expected) = ScenarioKind::expected_for_id(&scenario.id) else {
+            return Err(GateError::Shape(format!(
+                "scenario '{}' has an unknown id",
+                scenario.id
+            )));
+        };
+        if scenario.kind != expected {
             return Err(GateError::Shape(format!(
                 "scenario '{}' has kind {:?}, expected {:?}",
                 scenario.id, scenario.kind, expected
@@ -424,6 +433,12 @@ fn validate_document(document: &ScenarioDocument) -> Result<(), GateError> {
             return Err(GateError::Shape(
                 "regression corpus language must not be empty".to_owned(),
             ));
+        }
+        if !REQUIRED_REGRESSION_LANGUAGES.contains(&corpus.language.as_str()) {
+            return Err(GateError::Shape(format!(
+                "unsupported regression corpus language '{}'",
+                corpus.language
+            )));
         }
         if corpus.path.trim().is_empty() {
             return Err(GateError::Shape(format!(
@@ -828,6 +843,25 @@ fn evaluate_regression_corpus(
     let mut reasons = Vec::new();
     let mut cases = 0usize;
 
+    let language = match corpus.language.as_str() {
+        "en" => Language::En,
+        "fa" => Language::Fa,
+        other => {
+            reasons.push(GateReason::new(
+                "regression_corpus_error",
+                None,
+                format!("unsupported regression corpus language '{other}'"),
+            ));
+            return RegressionCorpusEvaluation {
+                language: corpus.language.clone(),
+                path: path_text,
+                cases,
+                passed: false,
+                reasons,
+            };
+        }
+    };
+
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) => {
@@ -850,6 +884,7 @@ fn evaluate_regression_corpus(
         }
     };
 
+    let mut seen_ids = BTreeSet::new();
     for (line_index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -870,12 +905,104 @@ fn evaluate_regression_corpus(
             }
         };
         cases += 1;
-        if !words_equivalent(&case.raw, &case.expected) {
-            let case_id = if case.id.trim().is_empty() {
-                format!("line {}", line_index + 1)
-            } else {
-                case.id.clone()
-            };
+        let case_id = if case.id.trim().is_empty() {
+            format!("line {}", line_index + 1)
+        } else {
+            case.id.clone()
+        };
+        if case.id.trim().is_empty() {
+            reasons.push(GateReason::new(
+                "regression_corpus_error",
+                None,
+                format!(
+                    "{} regression case at line {} is missing id",
+                    corpus.language,
+                    line_index + 1
+                ),
+            ));
+        } else if !seen_ids.insert(case.id.clone()) {
+            reasons.push(GateReason::new(
+                "regression_corpus_error",
+                None,
+                format!(
+                    "{} regression corpus has duplicate case id {case_id}",
+                    corpus.language
+                ),
+            ));
+        }
+        if case.language.trim().is_empty() {
+            reasons.push(GateReason::new(
+                "regression_corpus_error",
+                None,
+                format!(
+                    "{} regression case {case_id} is missing language",
+                    corpus.language
+                ),
+            ));
+        } else if case.language != corpus.language {
+            reasons.push(GateReason::new(
+                "regression_corpus_error",
+                None,
+                format!(
+                    "{} regression case {case_id} has language '{}'",
+                    corpus.language, case.language
+                ),
+            ));
+        }
+        if case.raw.trim().is_empty() || case.expected.trim().is_empty() {
+            reasons.push(GateReason::new(
+                "regression_corpus_error",
+                None,
+                format!(
+                    "{} regression case {case_id} has empty raw or expected text",
+                    corpus.language
+                ),
+            ));
+            continue;
+        }
+        if case.expected.trim() == case.raw.trim() {
+            reasons.push(GateReason::new(
+                "regression_case_unchanged",
+                None,
+                format!(
+                    "{} regression case {case_id} has expected equal to raw; it does not exercise post-processing",
+                    corpus.language
+                ),
+            ));
+        }
+
+        // Apply the real deterministic post-processing layers. English also
+        // runs the deterministic tidy/casing cleanup that follows punctuation;
+        // neural punctuation output is checked by the ignored real-model corpus
+        // tests and recorded in the release evidence.
+        let normalized = normalize(language, &case.raw);
+        if !words_equivalent(&case.raw, &normalized) {
+            reasons.push(GateReason::new(
+                "regression_normalization_changed_words",
+                None,
+                format!(
+                    "{} regression case {case_id} changed the word sequence after normalization",
+                    corpus.language
+                ),
+            ));
+        }
+        let processed = match language {
+            Language::En => mg_asr_post::tidy_english(&normalized),
+            Language::Fa => normalized.clone(),
+        };
+        if !words_equivalent(&case.raw, &processed) {
+            reasons.push(GateReason::new(
+                "regression_pipeline_changed_words",
+                None,
+                format!(
+                    "{} regression case {case_id} changed the word sequence after deterministic post-processing",
+                    corpus.language
+                ),
+            ));
+        }
+        if !words_equivalent(&case.raw, &case.expected)
+            || !words_equivalent(&processed, &case.expected)
+        {
             reasons.push(GateReason::new(
                 "regression_word_sequence_changed",
                 None,
@@ -908,41 +1035,4 @@ fn evaluate_regression_corpus(
 /// Render a gate report as compact machine-readable JSON.
 pub fn report_to_json(report: &GateReport) -> Result<String, GateError> {
     serde_json::to_string(report).map_err(|err| GateError::Serialize(err.to_string()))
-}
-
-/// Convenience map of threshold fields to values for tooling/tests.
-pub fn threshold_map() -> BTreeMap<&'static str, f64> {
-    BTreeMap::from([
-        ("max_rtf_p95", THRESHOLDS.max_rtf_p95),
-        (
-            "max_final_latency_p95_ms",
-            THRESHOLDS.max_final_latency_p95_ms,
-        ),
-        (
-            "max_idle_rss_en_pack_mib",
-            THRESHOLDS.max_idle_rss_en_pack_mib,
-        ),
-        (
-            "max_idle_rss_postproc_disabled_mib",
-            THRESHOLDS.max_idle_rss_postproc_disabled_mib,
-        ),
-        ("max_idle_cpu_pct", THRESHOLDS.max_idle_cpu_pct),
-        ("idle_cpu_window_secs", THRESHOLDS.idle_cpu_window_secs),
-        (
-            "max_long_file_rss_growth_mib",
-            THRESHOLDS.max_long_file_rss_growth_mib,
-        ),
-        (
-            "long_file_min_duration_secs",
-            THRESHOLDS.long_file_min_duration_secs,
-        ),
-        (
-            "max_persian_async_p95_ms",
-            THRESHOLDS.max_persian_async_p95_ms,
-        ),
-        (
-            "max_persian_rss_increase_mib",
-            THRESHOLDS.max_persian_rss_increase_mib,
-        ),
-    ])
 }

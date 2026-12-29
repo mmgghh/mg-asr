@@ -1434,6 +1434,8 @@ name = "mg-asr-bench"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "mg-asr-core",
+ "mg-asr-post",
  "mg-asr-punct-core",
  "serde",
  "serde_json",

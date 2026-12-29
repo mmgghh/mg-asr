@@ -27,9 +27,13 @@ The evaluator also requires:
   when `persian_pack_shipped` is true) present exactly once;
 - every listed scenario recorded `PASS` (not `FAIL`, `NOT RUN`, or `UNKNOWN`)
   with evidence paths and threshold-compliant metrics;
-- both English and Persian regression corpora present at the declared paths and
-  every case word-equivalent (`words_equivalent(raw, expected)`) after
-  normalization/punctuation.
+- both English and Persian regression corpora present at the declared paths,
+  every line validated (id/language/non-empty/unique), `expected != raw`, and
+  each case run through the real deterministic `mg_asr_post::normalize` (plus
+  `tidy_english` for English) with no word-sequence change, and `expected`
+  word-equivalent to both raw and processed output. Neural punctuation output is
+  additionally verified by the ignored real-model corpus tests:
+  `MG_ASR_EN_PUNCT_DIR=models/en-punctuation MG_ASR_FA_PUNCT_DIR=models/fa-punctuation MG_ASR_FA_PUNCT_WORKER=target/debug/mg-asr-fa-punct cargo test --offline --locked -p mg-asr-post --test postproc_corpus -- --ignored`.
 
 ## Release commands
 
@@ -51,6 +55,11 @@ fixtures (`bench/fixtures/en.wav`, `bench/fixtures/fa.wav`; not committed) and
 the pinned models:
 
 ```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+# Repository-tree release binary does not auto-discover models/; set packs explicitly.
+export MG_ASR_MODEL_DIR=/usr/local/share/tinyasr/models
+export MG_ASR_EN_PUNCT_DIR="$PWD/models/en-punctuation"
+
 # Engine streaming benchmarks (repeat 20 runs for p50/p95 stop-to-final latency)
 taskset -c 0-3 ./target/release/mg-asr-bench engine \
   --audio bench/fixtures/en.wav --lang en --threads 4 --beam 4 --low-cpu
@@ -62,22 +71,44 @@ taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/en.wav --lang en --th
 taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/en.wav --lang en --threads 4 --beam 4 --low-cpu --no-postproc --output -
 taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/fa.wav --lang fa --threads 4 --beam 4 --low-cpu --output -
 
-# Optional Persian async punctuation worker (only if the pack is shipped)
+# Optional Persian async punctuation worker (only if the pack is shipped).
+# Derive the whitespace-joined corpus from the committed JSONL fixture:
+mkdir -p /tmp/opencode/postproc
+jq -r .raw bench/fixtures/postproc/fa.jsonl | paste -sd' ' - > /tmp/opencode/postproc/fa-corpus.txt
 taskset -c 0-3 ./target/release/mg-asr-fa-punct --bench \
   --model-dir models/fa-punctuation \
   --text-file /tmp/opencode/postproc/fa-corpus.txt --runs 20 --threads 2
 
-# Long synthetic file (1 hour, generated outside git under /tmp/opencode)
+# Long synthetic file (1 hour, generated outside git under /tmp/opencode).
+# RSS growth is (sampled max VmRSS after model warmup - post-warmup baseline VmRSS) / 1024;
+# run in background, capture baseline at ~5 s, sample VmRSS from /proc/$pid/status every
+# second (or periodically) until exit, then record rss_growth_mib in the scenario JSON.
 ffmpeg -hide_banner -loglevel error -y -stream_loop -1 -i bench/fixtures/en.wav \
   -t 3600 -vn -ac 1 -ar 16000 -c:a pcm_s16le /tmp/opencode/long-en-1h.wav
 taskset -c 0-3 ./target/release/mg-asr-bench engine \
-  --audio /tmp/opencode/long-en-1h.wav --lang en --threads 4 --beam 4 --low-cpu
+  --audio /tmp/opencode/long-en-1h.wav --lang en --threads 4 --beam 4 --low-cpu \
+  > /tmp/opencode/v1/long-file-1h.json &
+long_pid=$!
+# After ~5 s warmup: read baseline `VmRSS:` from /proc/$long_pid/status, then sample it
+# until the process exits; compute max_rss_kib - baseline_kib (divide by 1024 for MiB).
+wait "$long_pid"
 
-# Daemon idle RSS/CPU: run mg-asr daemon --hidden on a private D-Bus session with
-# display variables unset and isolated XDG directories, wait 5 s for model prewarm,
-# read VmRSS from /proc/<pid>/status, and average utime+stime over a 10 s sleep.
-# See bench/results/v1.0.md for the exact private-bus harness used for the
-# recorded daemon-idle-en-pack and daemon-idle-postproc-disabled scenarios.
+# Daemon idle RSS/CPU harness (repeat for postproc.enabled=true and false):
+dbus-run-session -- bash -c '
+  repo="$PWD"; base=$(mktemp -d /tmp/opencode/mg-asr-idle.XXXXXX)
+  export XDG_CONFIG_HOME="$base/config" XDG_STATE_HOME="$base/state" XDG_DATA_HOME="$base/data"
+  export MG_ASR_MODEL_DIR=/usr/local/share/tinyasr/models
+  export MG_ASR_EN_PUNCT_DIR="$repo/models/en-punctuation"
+  # For postproc-disabled, write version=1 + [postproc] enabled=false under config.
+  env -u WAYLAND_DISPLAY -u DISPLAY "$repo/target/release/mg-asr" daemon --hidden &
+  dpid=$!
+  trap "kill $dpid 2>/dev/null || true; wait $dpid 2>/dev/null || true; rm -rf $base" EXIT
+  sleep 5
+  # RSS: awk "/VmRSS:/ {print \$2}" /proc/$dpid/status  (MiB = KiB / 1024)
+  # CPU: read `utime`+`stime` fields 14/15 of /proc/$dpid/stat before and after
+  # 10 s sleep; percent = ((delta_ticks / 100) / 10) * 100.
+  # Children: check /proc/$dpid/task/*/children (must show no mg-asr-fa-punct).
+'
 ```
 
 Record every measured value, exact command, binary/package SHA-256, host CPU
@@ -100,7 +131,9 @@ echo "gate_rc=$?"   # 0 only if every required scenario and corpus passes
    Persian pack if shipped, long 1-hour file RSS growth, daemon idle RSS with
    English pack and post-processing disabled, idle CPU averaged over ≥ 10 s.
 4. **Regression corpora:** `bench/fixtures/postproc/en.jsonl` and `fa.jsonl`
-   word-equivalence pass through the gate evaluator.
+   pass the gate evaluator's actual normalization/tidy pipeline checks, and the
+   ignored real-model English/Persian corpus tests pass their word-equivalence
+   checks (`postproc_corpus -- --ignored` command above).
 5. **Four-session packaged-build matrix (one row per cell, release-blocking):**
    on disposable Debian 13 images/snapshots, install the built `.deb` and check
    each of:
