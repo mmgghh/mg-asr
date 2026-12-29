@@ -207,48 +207,25 @@ pub fn default_save_path_for(home: Option<&Path>, now: SystemTime) -> PathBuf {
     dir.join(format!("mg-asr-{stamp}.txt"))
 }
 
-#[cfg(all(unix, target_pointer_width = "64"))]
+#[cfg(unix)]
 fn local_timestamp(unix_secs: i64) -> String {
-    use std::os::raw::{c_char, c_int, c_long};
-
-    #[repr(C)]
-    struct Tm {
-        tm_sec: c_int,
-        tm_min: c_int,
-        tm_hour: c_int,
-        tm_mday: c_int,
-        tm_mon: c_int,
-        tm_year: c_int,
-        tm_wday: c_int,
-        tm_yday: c_int,
-        tm_isdst: c_int,
-        tm_gmtoff: c_long,
-        tm_zone: *const c_char,
-    }
-
-    unsafe extern "C" {
-        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
-    }
-
-    let mut tm = Tm {
-        tm_sec: 0,
-        tm_min: 0,
-        tm_hour: 0,
-        tm_mday: 1,
-        tm_mon: 0,
-        tm_year: 70,
-        tm_wday: 0,
-        tm_yday: 0,
-        tm_isdst: 0,
-        tm_gmtoff: 0,
-        tm_zone: std::ptr::null(),
+    #[cfg(target_pointer_width = "64")]
+    let time: libc::time_t = unix_secs;
+    #[cfg(target_pointer_width = "32")]
+    let time: libc::time_t = match libc::time_t::try_from(unix_secs) {
+        Ok(value) => value,
+        Err(_) => return format_timestamp_utc(unix_secs),
     };
-    // SAFETY: `tm` is a valid writable `#[repr(C)]` tm buffer matching glibc's layout
-    // on 64-bit Linux; `localtime_r` writes only into `tm` and does not retain pointers.
-    let ptr = unsafe { localtime_r(&unix_secs, &mut tm) };
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: `time` and `tm` are valid pointers to objects of `libc`'s own types
+    // (matching the target libc ABI by construction); `localtime_r` writes only to
+    // `tm` and returns a non-null pointer only when `tm` was fully initialized.
+    let ptr = unsafe { libc::localtime_r(&time, tm.as_mut_ptr()) };
     if ptr.is_null() {
         return format_timestamp_utc(unix_secs);
     }
+    // SAFETY: non-null return from `localtime_r` guarantees full initialization.
+    let tm = unsafe { tm.assume_init() };
     format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
         tm.tm_year + 1900,
@@ -260,7 +237,7 @@ fn local_timestamp(unix_secs: i64) -> String {
     )
 }
 
-#[cfg(not(all(unix, target_pointer_width = "64")))]
+#[cfg(not(unix))]
 fn local_timestamp(unix_secs: i64) -> String {
     format_timestamp_utc(unix_secs)
 }
