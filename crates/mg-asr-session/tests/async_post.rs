@@ -166,6 +166,9 @@ struct FakeBackendShared {
     cancel_calls: usize,
     push_results: VecDeque<Result<Vec<AsrEvent>, EngineError>>,
     finish_events: Vec<AsrEvent>,
+    /// Optional (entered, release) gate that blocks `finish_stream` so tests can
+    /// hold the session in `Finishing` while exercising async post-processing.
+    finish_gate: Option<(Sender<()>, Receiver<()>)>,
 }
 
 struct FakeBackend {
@@ -185,9 +188,18 @@ impl AsrBackend for FakeBackend {
     }
 
     fn finish_stream(&mut self) -> Result<Vec<AsrEvent>, EngineError> {
-        let mut state = lock(&self.shared);
-        state.finish_stream_calls += 1;
-        Ok(state.finish_events.clone())
+        let (events, gate) = {
+            let mut state = lock(&self.shared);
+            state.finish_stream_calls += 1;
+            let events = state.finish_events.clone();
+            let gate = state.finish_gate.take();
+            (events, gate)
+        };
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.recv_timeout(TIMEOUT);
+        }
+        Ok(events)
     }
 
     fn start_file(&mut self, _options: &SessionOptions) -> Result<(), EngineError> {
@@ -429,7 +441,13 @@ fn failing_job_leaves_fast_text_and_sets_nonfatal_fallback() {
 
 #[test]
 fn queue_overflow_drops_oldest_and_does_not_block_live_audio() {
-    let (punct, _calls) = DelayedPunctuator::new(Duration::from_millis(40));
+    let (entered_tx, entered_rx) = unbounded::<()>();
+    let (release_tx, release_rx) = unbounded::<()>();
+    let punct = GateFirstPunctuator {
+        first: std::sync::atomic::AtomicBool::new(true),
+        entered: Arc::new(entered_tx),
+        release: Arc::new(release_rx),
+    };
     let words: Vec<String> = (0..14).map(|i| format!("w{i}")).collect();
     let harness = Harness::new(Some(Arc::new(punct)), |backend| {
         for word in &words {
@@ -439,42 +457,64 @@ fn queue_overflow_drops_oldest_and_does_not_block_live_audio() {
         }
     });
 
-    harness.start(&fa_request(true, DeliveryIntent::Clipboard));
-    // Push 14 chunks fast: 14 segments finalized; queue capacity 8 drops oldest.
-    for _ in 0..14 {
+    harness.start(&fa_request(true, DeliveryIntent::None));
+    // First chunk: the worker picks up segment 0 and blocks on the gate.
+    harness.send_audio(vec![0.25; 1600]);
+    entered_rx
+        .recv_timeout(TIMEOUT)
+        .expect("worker entered first job");
+    // Next 13 chunks: queue capacity 8 drops the oldest queued jobs 1..=5.
+    for _ in 1..14 {
         harness.send_audio(vec![0.25; 1600]);
     }
 
     // Audio itself must never be dropped by the controller.
     wait_for(|| lock(&harness.backend).pushed_chunks.len() == 14);
+    let snap = harness.wait_snapshot(|s| {
+        s.segments.len() == 14
+            && s.segments
+                .iter()
+                .filter(|seg| seg.fallback.as_deref() == Some("punctuator_failed"))
+                .count()
+                == 5
+    });
+    assert!(snap.segments[0].pending, "first job is still in flight");
+    for (idx, seg) in snap.segments.iter().enumerate().skip(1).take(5) {
+        assert!(!seg.pending, "dropped segment {idx} should be settled");
+        assert_eq!(
+            seg.fallback.as_deref(),
+            Some("punctuator_failed"),
+            "oldest queued segment {idx} should record overflow fallback"
+        );
+        assert!(seg.stages.is_empty());
+    }
+    for (idx, seg) in snap.segments.iter().enumerate().skip(6) {
+        assert!(seg.pending, "queued segment {idx} should remain pending");
+        assert_eq!(seg.fallback, None);
+    }
 
-    // Stop must still complete promptly with all fast raw text present.
+    // Stop must complete promptly with punctuation-free fast text; Finished
+    // never waits for the in-flight job.
     harness
         .handle
         .command(RuntimeCommand::Stop)
         .expect("stop accepted while jobs queued");
     let (text, delivery) = harness.wait_finished();
-    assert_eq!(delivery, DeliveryIntent::Clipboard);
-    let words: Vec<&str> = text.split_whitespace().collect();
+    assert_eq!(delivery, DeliveryIntent::None);
     assert_eq!(
-        words.len(),
-        14,
-        "fast text for all finalized segments: {text}"
+        text,
+        words.join(" "),
+        "fast text for all segments, no punctuation"
     );
-    // Overflowed and cancelled jobs must not leave segments pending forever.
-    let snap = harness.snapshot();
-    assert_eq!(snap.segments.len(), 14);
-    assert!(
-        snap.segments.iter().all(|seg| !seg.pending),
-        "every dropped/cancelled job should be settled: {:?}",
-        snap.segments
-    );
-    assert!(
-        snap.segments
-            .iter()
-            .any(|seg| seg.fallback.as_deref() == Some("punctuator_failed")),
-        "dropped overflow jobs should record a nonfatal fallback"
-    );
+    assert!(!text.contains('،'));
+
+    // Release the worker and cancel to invalidate late TUI results, then shut down.
+    release_tx.send(()).expect("release first job");
+    harness
+        .handle
+        .command(RuntimeCommand::Cancel)
+        .expect("cancel accepted");
+    wait_for(|| harness.snapshot().phase == SessionPhase::Idle);
 }
 
 #[test]
@@ -581,6 +621,63 @@ fn delivery_session_cancels_pending_at_stop_and_delivers_fast_text() {
             .iter()
             .any(|seg| seg.stages.iter().any(|st| st == "stub-gated-fa")),
         "punctuation must not be applied after delivery"
+    );
+}
+
+#[test]
+fn delivery_session_never_applies_result_before_stop_or_during_finishing() {
+    let (punct, calls) = DelayedPunctuator::new(Duration::ZERO);
+    let (finish_entered_tx, finish_entered_rx) = unbounded::<()>();
+    let (finish_release_tx, finish_release_rx) = unbounded::<()>();
+    let harness = Harness::new(Some(Arc::new(punct)), |backend| {
+        backend.push_results.push_back(Ok(finalizing(&["سلام"])));
+        backend.finish_events = vec![commit(&["دنیا"])];
+        backend.finish_gate = Some((finish_entered_tx, finish_release_rx));
+    });
+
+    harness.start(&fa_request(true, DeliveryIntent::Clipboard));
+    harness.send_audio(vec![0.25; 1600]);
+    // Wait until the worker has completed segment 0; a delivery session must
+    // ignore its overlay even before Stop.
+    wait_for(|| calls.load(Ordering::SeqCst) >= 1);
+    let observe_until = Instant::now() + Duration::from_millis(150);
+    while Instant::now() < observe_until {
+        let snap = harness.snapshot();
+        if snap.segments.len() == 1 {
+            assert_eq!(snap.segments[0].processed, "سلام", "fast text only");
+            assert!(
+                !snap.segments[0]
+                    .stages
+                    .iter()
+                    .any(|stage| stage == "stub-delayed-fa")
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // Stop transitions to Finishing while finish_stream is held by the gate;
+    // the final segment is only emitted when finish_stream returns.
+    harness
+        .handle
+        .command(RuntimeCommand::Stop)
+        .expect("stop accepted");
+    finish_entered_rx
+        .recv_timeout(TIMEOUT)
+        .expect("finish_stream entered");
+    thread::sleep(Duration::from_millis(100));
+    finish_release_tx.send(()).expect("release finish_stream");
+
+    let (text, delivery) = harness.wait_finished();
+    assert_eq!(delivery, DeliveryIntent::Clipboard);
+    assert_eq!(text, "سلام دنیا", "delivery must contain fast text only");
+    assert!(!text.contains('،'));
+    let snap = harness.snapshot();
+    assert_eq!(snap.phase, SessionPhase::Finished);
+    assert!(snap.segments.iter().all(|seg| !seg.pending));
+    assert!(
+        snap.segments
+            .iter()
+            .all(|seg| !seg.stages.iter().any(|stage| stage == "stub-delayed-fa"))
     );
 }
 

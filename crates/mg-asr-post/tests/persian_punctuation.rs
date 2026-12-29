@@ -36,6 +36,10 @@ fn labels() -> Vec<Option<String>> {
     ]
 }
 
+const ABC_SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const JSON_SHA: &str = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+const DUMMY_MODEL_SHA: &str = "12188a5d2fe96cf076f28f62388bb779631e3fa68a7d377a294662147d8676a3";
+
 #[test]
 fn marks_insert_at_word_boundaries_with_persian_marks() {
     // Each word is a single token (offsets are the real Persian byte spans);
@@ -85,8 +89,9 @@ fn multi_token_words_only_receive_mark_at_word_boundary() {
 fn dash_and_unknown_labels_are_omitted() {
     assert_eq!(render_mark(Some("-"), 'ب'), None);
     assert_eq!(render_mark(Some("-"), 'a'), None);
-    assert_eq!(render_mark(Some(","), 'a'), Some(",".to_owned()));
-    assert_eq!(render_mark(Some("?"), 'a'), Some("?".to_owned()));
+    // Persian marks are unconditional, including after Latin/digits in mixed text.
+    assert_eq!(render_mark(Some(","), 'a'), Some("،".to_owned()));
+    assert_eq!(render_mark(Some("?"), '7'), Some("؟".to_owned()));
     assert_eq!(render_mark(Some(":"), 'a'), Some(":".to_owned()));
     assert_eq!(render_mark(Some("!"), 'a'), None);
     assert_eq!(render_mark(None, 'a'), None);
@@ -160,6 +165,22 @@ fn long_segment_windows_are_bounded_and_overlap_uses_non_overlap_side() {
 }
 
 #[test]
+fn invalid_window_and_overlap_arguments_are_rejected() {
+    assert!(matches!(
+        punctuate_windows("a b", 0, 0, |_| Ok(Vec::new())),
+        Err(PostError::PunctuatorFailed(_))
+    ));
+    assert!(matches!(
+        punctuate_windows("a b", 1, 1, |_| Ok(vec![None])),
+        Err(PostError::PunctuatorFailed(_))
+    ));
+    assert!(matches!(
+        punctuate_windows("a b", 2, 2, |_| Ok(vec![None, None])),
+        Err(PostError::PunctuatorFailed(_))
+    ));
+}
+
+#[test]
 fn equivalence_holds_for_inserted_persian_marks() {
     let punctuation_map = labels();
     let text = "کتاب من خوب است";
@@ -188,6 +209,34 @@ fn equivalence_holds_for_inserted_persian_marks() {
     );
 }
 
+fn manifest_with_hashes(model_sha: &str, tokenizer_sha: &str) -> String {
+    format!(
+        r#"
+[package]
+version = 1
+license = "Apache-2.0"
+
+[labels]
+"0" = "0"
+"1" = "."
+"2" = ","
+"3" = "?"
+"4" = "-"
+"5" = ":"
+
+[[files]]
+name = "model.onnx"
+sha256 = "{model_sha}"
+required = true
+
+[[files]]
+name = "tokenizer.json"
+sha256 = "{tokenizer_sha}"
+required = true
+"#
+    )
+}
+
 #[test]
 fn manifest_parse_rejects_missing_version_and_license() {
     let no_version = "[package]\nlicense = \"Apache-2.0\"\n";
@@ -202,34 +251,75 @@ fn manifest_parse_rejects_missing_version_and_license() {
         Err(PostError::ModelLoad(_))
     ));
 
-    let too_new = "[package]\nversion = 99\nlicense = \"Apache-2.0\"\n";
-    // version 99 is above the minimum, so it parses (forward-compatible).
-    let parsed = model_pack::parse_manifest(too_new).unwrap();
-    assert_eq!(parsed.version, 99);
+    let too_new = manifest_with_hashes(ABC_SHA, JSON_SHA).replace("version = 1", "version = 99");
+    assert!(matches!(
+        model_pack::parse_manifest(&too_new),
+        Err(PostError::ModelLoad(_))
+    ));
+}
+
+#[test]
+fn manifest_parse_rejects_missing_or_disabled_required_checksums() {
+    // Missing model.onnx entry entirely (only tokenizer declared).
+    let only_tokenizer = format!(
+        r#"
+[package]
+version = 1
+license = "Apache-2.0"
+
+[[files]]
+name = "tokenizer.json"
+sha256 = "{JSON_SHA}"
+required = true
+"#
+    );
+    assert!(matches!(
+        model_pack::parse_manifest(&only_tokenizer),
+        Err(PostError::ModelLoad(_))
+    ));
+
+    // model.onnx present but marked optional.
+    let model_optional = manifest_with_hashes(ABC_SHA, JSON_SHA).replace(
+        "sha256 = \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"\nrequired = true",
+        "sha256 = \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"\nrequired = false",
+    );
+    assert!(matches!(
+        model_pack::parse_manifest(&model_optional),
+        Err(PostError::ModelLoad(_))
+    ));
+
+    // Required file missing sha256.
+    let model_no_hash = manifest_with_hashes(ABC_SHA, JSON_SHA).replace(
+        "sha256 = \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"\n",
+        "",
+    );
+    assert!(matches!(
+        model_pack::parse_manifest(&model_no_hash),
+        Err(PostError::ModelLoad(_))
+    ));
+
+    // Malformed sha256 (not 64 hex chars).
+    let model_short_hash = manifest_with_hashes("abc", JSON_SHA);
+    assert!(matches!(
+        model_pack::parse_manifest(&model_short_hash),
+        Err(PostError::ModelLoad(_))
+    ));
+
+    // Tokenizer required but missing checksum.
+    let tokenizer_no_hash = manifest_with_hashes(ABC_SHA, JSON_SHA).replace(
+        "sha256 = \"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\"\n",
+        "",
+    );
+    assert!(matches!(
+        model_pack::parse_manifest(&tokenizer_no_hash),
+        Err(PostError::ModelLoad(_))
+    ));
 }
 
 #[test]
 fn manifest_labels_and_files_parse() {
-    let src = r#"
-[package]
-name = "fa-punctuation"
-version = 1
-license = "Apache-2.0"
-
-[labels]
-"0" = "0"
-"1" = "."
-"2" = ","
-"3" = "?"
-"4" = "-"
-"5" = ":"
-
-[[files]]
-name = "model.onnx"
-sha256 = "abc"
-required = true
-"#;
-    let pack = model_pack::parse_manifest(src).unwrap();
+    let src = manifest_with_hashes(ABC_SHA, JSON_SHA);
+    let pack = model_pack::parse_manifest(&src).unwrap();
     assert_eq!(pack.version, 1);
     assert_eq!(pack.license, "Apache-2.0");
     assert_eq!(
@@ -243,8 +333,9 @@ required = true
             Some(":".to_owned()),
         ]
     );
-    assert_eq!(pack.files.len(), 1);
+    assert_eq!(pack.files.len(), 2);
     assert_eq!(pack.files[0].name, "model.onnx");
+    assert_eq!(pack.files[1].name, "tokenizer.json");
 }
 
 #[test]
@@ -253,39 +344,20 @@ fn validate_pack_checks_required_files_and_hashes() {
     std::fs::write(dir.join("model.onnx"), b"abc").unwrap();
     std::fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
 
-    // sha256("abc") = ba7816bf...
-    const ABC_SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    let manifest = format!(
-        r#"
-[package]
-version = 1
-license = "Apache-2.0"
-
-[labels]
-"0" = "0"
-"1" = "."
-
-[[files]]
-name = "model.onnx"
-sha256 = "{ABC_SHA}"
-required = true
-
-[[files]]
-name = "tokenizer.json"
-required = true
-"#
-    );
+    let manifest = manifest_with_hashes(ABC_SHA, JSON_SHA);
     std::fs::write(dir.join("manifest.toml"), &manifest).unwrap();
 
     let pack = model_pack::validate_pack(&dir).unwrap();
-    assert_eq!(pack.labels.len(), 2);
+    assert_eq!(pack.labels.len(), 6);
     assert!(PersianPunctuator::is_available(&dir));
 
-    // Wrong hash -> full validation rejects it, but the parent's checksum-free
-    // layout check still accepts existing required files (worker hashes once).
+    // Wrong but well-formed hash -> full validation rejects it, while the
+    // parent's checksum-free layout check still accepts existing required files
+    // (the worker hashes once at startup).
+    let wrong_sha = "deadbeef".repeat(8);
     std::fs::write(
         dir.join("manifest.toml"),
-        manifest.replace(ABC_SHA, "deadbeef"),
+        manifest_with_hashes(&wrong_sha, JSON_SHA),
     )
     .unwrap();
     assert!(matches!(
@@ -310,19 +382,7 @@ fn labels_json_overrides_manifest_labels() {
     let dir = temp_dir("labels-json");
     std::fs::write(dir.join("model.onnx"), b"abc").unwrap();
     std::fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
-    let manifest = r#"
-[package]
-version = 1
-license = "Apache-2.0"
-
-[labels]
-"0" = "0"
-"1" = "."
-"2" = ","
-"3" = "?"
-"4" = "-"
-"5" = ":"
-"#;
+    let manifest = manifest_with_hashes(ABC_SHA, JSON_SHA);
     std::fs::write(dir.join("manifest.toml"), manifest).unwrap();
 
     // No labels.json -> manifest labels (6 entries).
@@ -352,8 +412,18 @@ fn is_available_rejects_missing_or_invalid_pack() {
 #[test]
 #[ignore = "requires the Persian punctuation pack and mg-asr-fa-punct worker on disk"]
 fn real_model_inserts_persian_marks_and_passes_guard() {
+    use std::time::Duration;
+
     let dir = persian_model_dir().expect("Persian punctuation pack not found");
-    let punctuator = PersianPunctuator::load(&dir, 2).expect("load Persian punctuator");
+    // Debug worker builds hash the 268 MB model during startup (~24 s here), so
+    // allow extra headroom while keeping the normal 5 s per-segment timeout.
+    let punctuator = PersianPunctuator::load_with_timeouts(
+        &dir,
+        2,
+        Duration::from_secs(120),
+        Duration::from_secs(5),
+    )
+    .expect("load Persian punctuator");
 
     // Explicit newline/whitespace-free Persian sentence.
     let text = "سلام دنیا این یک جمله آزمایشی است";
@@ -392,27 +462,7 @@ fn dummy_pack(tag: &str) -> PathBuf {
     std::fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
     std::fs::write(
         dir.join("manifest.toml"),
-        r#"
-[package]
-version = 1
-license = "Apache-2.0"
-
-[labels]
-"0" = "0"
-"1" = "."
-"2" = ","
-"3" = "?"
-"4" = "-"
-"5" = ":"
-
-[[files]]
-name = "model.onnx"
-required = true
-
-[[files]]
-name = "tokenizer.json"
-required = true
-"#,
+        manifest_with_hashes(DUMMY_MODEL_SHA, JSON_SHA),
     )
     .unwrap();
     dir

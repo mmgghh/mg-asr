@@ -715,6 +715,12 @@ impl Controller {
         // and `push`/`finish` stay strictly serialized from this single thread.
         self.stop_capture();
         self.phase = SessionPhase::Finishing;
+        // Delivery sessions always deliver deterministic fast text: at Stop,
+        // invalidate in-flight jobs, drain the queue, and settle pending segments
+        // before the engine finishes. TUI sessions keep their async overlay.
+        if self.is_delivery_session() {
+            self.cancel_pending();
+        }
 
         if let Err(err) = self.engine.finish() {
             let message = err.to_string();
@@ -756,6 +762,19 @@ impl Controller {
         }
     }
 
+    /// Delivery sessions deliver deterministic fast text only. TUI sessions
+    /// (`DeliveryIntent::None`) keep the asynchronous Persian overlay.
+    fn delivery_intent(&self) -> DeliveryIntent {
+        self.request
+            .as_ref()
+            .map(|request| request.delivery)
+            .unwrap_or_default()
+    }
+
+    fn is_delivery_session(&self) -> bool {
+        !matches!(self.delivery_intent(), DeliveryIntent::None)
+    }
+
     fn handle_engine_event(&mut self, event: EngineEvent) {
         match event {
             EngineEvent::Events(batch) => {
@@ -767,17 +786,13 @@ impl Controller {
                 if self.phase == SessionPhase::Finishing {
                     let delta = self.transcript.finish();
                     self.emit_finalized_segments(&delta.finalized);
-                    let delivery = self
-                        .request
-                        .as_ref()
-                        .map(|r| r.delivery)
-                        .unwrap_or_default();
+                    let delivery = self.delivery_intent();
                     // Delivery sessions deliver the fast text immediately and must
                     // never be rewritten by a late Persian overlay: drop queued jobs,
                     // invalidate anything in flight, and settle pending segments
                     // before emitting the final snapshot. TUI sessions
                     // (DeliveryIntent::None) keep applying late results.
-                    if !matches!(delivery, DeliveryIntent::None) {
+                    if self.is_delivery_session() {
                         self.cancel_pending();
                     }
                     self.phase = SessionPhase::Finished;
@@ -871,6 +886,12 @@ impl Controller {
     fn apply_persian_result(&mut self, result: PersianResult) -> bool {
         if result.generation != self.generation {
             // Stale session (cancelled, restarted, or delivered already).
+            return false;
+        }
+        if self.is_delivery_session() {
+            // Delivery sessions never receive asynchronous overlay text, even if
+            // the worker completed before Stop. Pending segments are settled to
+            // fast text by `handle_stop`/`cancel_pending`.
             return false;
         }
         let Some(position) = self

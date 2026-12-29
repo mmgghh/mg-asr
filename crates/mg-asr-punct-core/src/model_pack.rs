@@ -25,11 +25,13 @@ pub const LABELS_FILE_NAME: &str = "labels.json";
 
 /// Minimum supported `[package] version` in `manifest.toml`.
 pub const MIN_MANIFEST_VERSION: u64 = 1;
+/// Maximum supported `[package] version` in `manifest.toml`.
+pub const MAX_MANIFEST_VERSION: u64 = 1;
 
 /// A validated model pack manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelPack {
-    /// `[package] version` (must be >= [`MIN_MANIFEST_VERSION`]).
+    /// `[package] version` (must be in [`MIN_MANIFEST_VERSION`]..=[`MAX_MANIFEST_VERSION`]).
     pub version: u64,
     /// `[package] license` identifier (must be non-empty).
     pub license: String,
@@ -77,9 +79,11 @@ fn default_true() -> bool {
 
 /// Parse a `manifest.toml` source string into a validated [`ModelPack`].
 ///
-/// Missing or unparseable manifests, an absent/too-new `[package] version`, or a
-/// missing/empty license return [`PostError::ModelLoad`]. Error messages never
-/// include transcript text (they only describe pack metadata).
+/// Missing or unparseable manifests, an absent/out-of-range `[package] version`,
+/// a missing/empty license, missing required `model.onnx`/`tokenizer.json`
+/// entries, or a missing/malformed SHA-256 for any required file return
+/// [`PostError::ModelLoad`]. Error messages never include transcript text (they
+/// only describe pack metadata).
 pub fn parse_manifest(src: &str) -> Result<ModelPack, PostError> {
     let raw: RawManifest = toml::from_str(src)
         .map_err(|err| PostError::ModelLoad(format!("manifest.toml parse failed: {err}")))?;
@@ -87,9 +91,9 @@ pub fn parse_manifest(src: &str) -> Result<ModelPack, PostError> {
     let version = raw.package.version.ok_or_else(|| {
         PostError::ModelLoad("manifest.toml is missing [package] version".to_owned())
     })?;
-    if version < MIN_MANIFEST_VERSION {
+    if !(MIN_MANIFEST_VERSION..=MAX_MANIFEST_VERSION).contains(&version) {
         return Err(PostError::ModelLoad(format!(
-            "manifest.toml [package] version {version} is unsupported (minimum {MIN_MANIFEST_VERSION})"
+            "manifest.toml [package] version {version} is unsupported (supported {MIN_MANIFEST_VERSION}..={MAX_MANIFEST_VERSION})"
         )));
     }
     let license = raw
@@ -102,7 +106,7 @@ pub fn parse_manifest(src: &str) -> Result<ModelPack, PostError> {
         })?;
 
     let labels = parse_labels(&raw.labels)?;
-    let files = raw
+    let files: Vec<PackFile> = raw
         .files
         .into_iter()
         .map(|f| PackFile {
@@ -115,12 +119,46 @@ pub fn parse_manifest(src: &str) -> Result<ModelPack, PostError> {
         })
         .collect();
 
+    for required_name in [MODEL_FILE_NAME, TOKENIZER_FILE_NAME] {
+        let Some(file) = files.iter().find(|file| file.name == required_name) else {
+            return Err(PostError::ModelLoad(format!(
+                "manifest.toml must declare required file {required_name}"
+            )));
+        };
+        if !file.required {
+            return Err(PostError::ModelLoad(format!(
+                "manifest.toml entry {required_name} must be required = true"
+            )));
+        }
+    }
+    for file in &files {
+        if !file.required {
+            continue;
+        }
+        let Some(sha256) = &file.sha256 else {
+            return Err(PostError::ModelLoad(format!(
+                "manifest.toml required file {} is missing sha256",
+                file.name
+            )));
+        };
+        if !is_valid_sha256(sha256) {
+            return Err(PostError::ModelLoad(format!(
+                "manifest.toml required file {} has invalid sha256",
+                file.name
+            )));
+        }
+    }
+
     Ok(ModelPack {
         version,
         license,
         labels,
         files,
     })
+}
+
+fn is_valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Load and parse `manifest.toml` from `model_dir` without touching model files.
@@ -149,10 +187,11 @@ pub fn validate_pack_files(model_dir: &Path) -> Result<ModelPack, PostError> {
 }
 
 /// Validate a pack directory: parse its manifest, verify every `required` file
-/// exists, is non-empty, and (when a checksum is recorded) matches its recorded
-/// SHA-256. Returns the parsed [`ModelPack`]. The worker calls this once when
-/// it starts; the parent only uses [`validate_pack_files`] to avoid hashing the
-/// same model files twice.
+/// exists, is non-empty, and matches its recorded SHA-256. Every required
+/// manifest entry must carry a valid SHA-256 (enforced by [`parse_manifest`]).
+/// Returns the parsed [`ModelPack`]. The worker calls this once when it starts;
+/// the parent only uses [`validate_pack_files`] to avoid hashing the same model
+/// files twice.
 pub fn validate_pack(model_dir: &Path) -> Result<ModelPack, PostError> {
     let pack = validate_pack_files(model_dir)?;
     for file in &pack.files {
@@ -160,7 +199,10 @@ pub fn validate_pack(model_dir: &Path) -> Result<ModelPack, PostError> {
             continue;
         }
         let Some(sha256) = &file.sha256 else {
-            continue;
+            return Err(PostError::ModelLoad(format!(
+                "{} is missing a required sha256",
+                file.name
+            )));
         };
         let path = model_dir.join(&file.name);
         let actual = sha256_file(&path, &file.name)?;

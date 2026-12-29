@@ -55,36 +55,15 @@ pub fn reassemble(text: &str, spans: &[(usize, usize)], marks: &[Option<String>]
     out
 }
 
-fn is_arabic_script(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}'
-    )
-}
-
-/// Render a recorded mark string next to the previous character, using Persian
-/// marks when the character is Arabic-script. The dash mark (`-`) is dropped
-/// because research marks it unreliable.
-pub fn render_mark(label_mark: Option<&str>, prev_char: char) -> Option<String> {
+/// Render a recorded mark string next to the previous character, using the
+/// Persian marks required by the Task 4.2 contract (`،`, `.`, `؟`, `:`) for all
+/// words. The dash mark (`-`) is dropped because research marks it unreliable.
+pub fn render_mark(label_mark: Option<&str>, _prev_char: char) -> Option<String> {
     let mark = label_mark?;
     match mark {
         "." => Some(".".to_owned()),
-        "," => Some(
-            if is_arabic_script(prev_char) {
-                "،"
-            } else {
-                ","
-            }
-            .to_owned(),
-        ),
-        "?" => Some(
-            if is_arabic_script(prev_char) {
-                "؟"
-            } else {
-                "?"
-            }
-            .to_owned(),
-        ),
+        "," => Some("،".to_owned()),
+        "?" => Some("؟".to_owned()),
         ":" => Some(":".to_owned()),
         "-" => None,
         _ => None,
@@ -155,6 +134,11 @@ where
             "window size must be at least 1 word".to_owned(),
         ));
     }
+    if overlap_words >= max_words {
+        return Err(PostError::PunctuatorFailed(
+            "window overlap must be smaller than window size".to_owned(),
+        ));
+    }
     let spans = split_word_spans(text);
     if spans.is_empty() {
         return Ok(text.to_owned());
@@ -205,10 +189,12 @@ fn build_windows(
     max_words: usize,
     overlap_words: usize,
 ) -> Vec<(usize, usize, usize)> {
-    if word_count == 0 {
+    if word_count == 0 || max_words == 0 {
         return Vec::new();
     }
-    let overlap = overlap_words.min(max_words);
+    // Keep the step positive even if an internal caller violates the public
+    // overlap < max_words precondition.
+    let overlap = overlap_words.min(max_words.saturating_sub(1));
     let step = max_words - overlap;
     let mut windows = Vec::new();
     let mut start = 0usize;
