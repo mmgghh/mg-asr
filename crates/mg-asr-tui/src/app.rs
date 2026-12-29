@@ -81,10 +81,19 @@ pub enum Overlay {
 
 /// Settings overlay selection state.
 ///
-/// Rows are `0` = default microphone, `1..=app.inputs.len()` = listed devices.
+/// Rows follow `AppState::input_rows`: default microphone, listed microphones,
+/// synthetic `System audio (default output)`, then specific listed sinks.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SettingsOverlay {
     pub selected: usize,
+}
+
+/// One selectable row in the input settings overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InputRow {
+    DefaultMicrophone,
+    Device(usize),
+    DefaultSystemOutput,
 }
 
 /// Model/pack availability strings shown in the settings overlay.
@@ -305,7 +314,11 @@ impl AppState {
     pub fn input_label_for(&self, source: &InputSource) -> String {
         match source {
             InputSource::Microphone { device: None } => {
-                match self.inputs.iter().find(|d| d.is_default) {
+                match self
+                    .inputs
+                    .iter()
+                    .find(|d| d.kind == InputKind::Microphone && d.is_default)
+                {
                     Some(dev) => format!("Default microphone ({})", dev.label),
                     None => "Default microphone".to_owned(),
                 }
@@ -313,13 +326,13 @@ impl AppState {
             InputSource::Microphone { device: Some(id) } => self
                 .inputs
                 .iter()
-                .find(|d| &d.id == id)
+                .find(|d| d.kind == InputKind::Microphone && &d.id == id)
                 .map_or_else(|| id.clone(), |d| d.label.clone()),
-            InputSource::SystemOutput { sink: None } => "Default system output".to_owned(),
+            InputSource::SystemOutput { sink: None } => "System audio (default output)".to_owned(),
             InputSource::SystemOutput { sink: Some(id) } => self
                 .inputs
                 .iter()
-                .find(|d| &d.id == id)
+                .find(|d| d.kind == InputKind::SystemOutput && &d.id == id)
                 .map_or_else(|| id.clone(), |d| d.label.clone()),
         }
     }
@@ -772,24 +785,63 @@ impl AppState {
         }
     }
 
+    pub(crate) fn input_rows(&self) -> Vec<InputRow> {
+        let mut rows = Vec::with_capacity(self.inputs.len() + 2);
+        rows.push(InputRow::DefaultMicrophone);
+        for (idx, dev) in self.inputs.iter().enumerate() {
+            if dev.kind == InputKind::Microphone {
+                rows.push(InputRow::Device(idx));
+            }
+        }
+        rows.push(InputRow::DefaultSystemOutput);
+        for (idx, dev) in self.inputs.iter().enumerate() {
+            if dev.kind == InputKind::SystemOutput {
+                rows.push(InputRow::Device(idx));
+            }
+        }
+        rows
+    }
+
     fn settings_row_count(&self) -> usize {
-        1 + self.inputs.len()
+        self.inputs.len() + 2
     }
 
     fn open_settings_overlay(&mut self, client: &dyn TuiClient) {
         self.reload_inputs(client);
+        let rows = self.input_rows();
         let selected = match &self.input {
-            InputSource::Microphone { device: None } => 0,
-            InputSource::Microphone { device: Some(id) } => self
-                .inputs
+            InputSource::Microphone { device: None } => rows
                 .iter()
-                .position(|d| &d.id == id)
-                .map_or(0, |idx| idx + 1),
-            InputSource::SystemOutput { .. } => self
-                .inputs
+                .position(|r| matches!(r, InputRow::DefaultMicrophone))
+                .unwrap_or(0),
+            InputSource::Microphone { device: Some(id) } => rows
                 .iter()
-                .position(|d| d.kind == InputKind::SystemOutput)
-                .map_or(0, |idx| idx + 1),
+                .position(|r| match r {
+                    InputRow::Device(idx) => {
+                        let dev = &self.inputs[*idx];
+                        dev.kind == InputKind::Microphone && &dev.id == id
+                    }
+                    _ => false,
+                })
+                .unwrap_or(0),
+            InputSource::SystemOutput { sink: None } => rows
+                .iter()
+                .position(|r| matches!(r, InputRow::DefaultSystemOutput))
+                .unwrap_or(0),
+            InputSource::SystemOutput { sink: Some(id) } => rows
+                .iter()
+                .position(|r| match r {
+                    InputRow::Device(idx) => {
+                        let dev = &self.inputs[*idx];
+                        dev.kind == InputKind::SystemOutput && &dev.id == id
+                    }
+                    _ => false,
+                })
+                .or_else(|| {
+                    rows.iter()
+                        .position(|r| matches!(r, InputRow::DefaultSystemOutput))
+                })
+                .unwrap_or(0),
         };
         self.overlay = Overlay::Settings(SettingsOverlay { selected });
         self.set_status(
@@ -816,19 +868,20 @@ impl AppState {
     }
 
     fn overlay_input_for_row(&self, row: usize) -> InputSource {
-        if row == 0 {
-            return InputSource::Microphone { device: None };
-        }
-        match self.inputs.get(row - 1) {
-            Some(dev) => match dev.kind {
-                InputKind::Microphone => InputSource::Microphone {
-                    device: Some(dev.id.clone()),
+        match self.input_rows().get(row) {
+            Some(InputRow::DefaultMicrophone) | None => InputSource::Microphone { device: None },
+            Some(InputRow::DefaultSystemOutput) => InputSource::SystemOutput { sink: None },
+            Some(InputRow::Device(idx)) => match self.inputs.get(*idx) {
+                Some(dev) => match dev.kind {
+                    InputKind::Microphone => InputSource::Microphone {
+                        device: Some(dev.id.clone()),
+                    },
+                    InputKind::SystemOutput => InputSource::SystemOutput {
+                        sink: Some(dev.id.clone()),
+                    },
                 },
-                InputKind::SystemOutput => InputSource::SystemOutput {
-                    sink: Some(dev.id.clone()),
-                },
+                None => InputSource::Microphone { device: None },
             },
-            None => InputSource::Microphone { device: None },
         }
     }
 

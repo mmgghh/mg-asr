@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 /// Requested audio input for a capture session.
 ///
-/// Phase 2 supports [`InputSource::Microphone`] only; system-output variants
-/// return `AudioError::NotImplemented` until Task 4.1.
+/// Supports both microphone capture and system-output capture from a single
+/// sink monitor (a specific sink or the default sink resolved at Start).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputSource {

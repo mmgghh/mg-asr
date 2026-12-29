@@ -163,6 +163,15 @@ fn device(id: &str, label: &str, is_default: bool) -> InputDevice {
     }
 }
 
+fn sink_device(id: &str, label: &str, is_default: bool) -> InputDevice {
+    InputDevice {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        kind: InputKind::SystemOutput,
+        is_default,
+    }
+}
+
 fn request_en() -> StartRequest {
     StartRequest {
         language: Language::En,
@@ -926,4 +935,135 @@ fn no_inline_editor_behavior_and_no_transcript_history_files() {
     }
     assert_eq!(app.snapshot.raw_text, before_raw);
     assert_eq!(app.snapshot.processed_text, before_processed);
+}
+
+fn overlay_selected(app: &AppState) -> usize {
+    match &app.overlay {
+        Overlay::Settings(settings) => settings.selected,
+        Overlay::None => panic!("expected settings overlay to be open"),
+    }
+}
+
+fn move_overlay_to(app: &mut AppState, client: &dyn TuiClient, target: usize) {
+    let count = app.inputs.len() + 2;
+    let cur = overlay_selected(app) % count;
+    let steps = (target + count - cur) % count;
+    for _ in 0..steps {
+        app.handle_key(plain(KeyCode::Down), client);
+    }
+    assert_eq!(overlay_selected(app), target);
+}
+
+#[test]
+fn settings_overlay_offers_default_and_specific_system_audio_and_starts_it() {
+    let client = FakeClient::default();
+    client.set_list_inputs(Ok(vec![
+        device("mic1", "Built-in Mic", true),
+        device("mic2", "USB Mic", false),
+        sink_device("sink1", "System audio — Built-in Speakers", true),
+        sink_device("sink2", "System audio — USB DAC", false),
+    ]));
+    let mut app = AppState::new();
+
+    app.handle_key(key('i'), &client);
+    let screen = screen_text(&render_to_terminal(&app, 100, 30));
+    assert!(screen.contains("Default microphone"), "{screen}");
+    assert!(screen.contains("System audio (default output)"), "{screen}");
+    assert!(
+        screen.contains("System audio — Built-in Speakers"),
+        "{screen}"
+    );
+    assert!(screen.contains("System audio — USB DAC"), "{screen}");
+    assert!(
+        !screen.to_lowercase().contains("all system audio"),
+        "overlay must never label a monitor as 'all system audio': {screen}"
+    );
+
+    // With 2 microphones: row 0 default mic, rows 1-2 mics, row 3 default output, rows 4-5 sinks.
+    move_overlay_to(&mut app, &client, 3);
+    app.handle_key(plain(KeyCode::Enter), &client);
+    assert_eq!(app.overlay, Overlay::None);
+    assert_eq!(app.input, InputSource::SystemOutput { sink: None });
+    assert_eq!(app.current_input_label(), "System audio (default output)");
+
+    // Start from idle sends SystemOutput { sink: None } in StartRequest; header shows label.
+    app.handle_key(ctrl('r'), &client);
+    let starts = client.start_requests();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].input, InputSource::SystemOutput { sink: None });
+    let header_screen = screen_text(&render_to_terminal(&app, 100, 30));
+    assert!(
+        header_screen.contains("System audio (default output)"),
+        "header must show selected system audio label: {header_screen}"
+    );
+
+    // Discard to return to Idle, then select a specific sink.
+    app.handle_key(key('d'), &client);
+    assert!(app.is_idle());
+
+    app.handle_key(key('i'), &client);
+    // Previously selected SystemOutput { sink: None } must reopen on its own row.
+    assert_eq!(overlay_selected(&app), 3);
+    move_overlay_to(&mut app, &client, 5);
+    app.handle_key(plain(KeyCode::Enter), &client);
+    assert_eq!(
+        app.input,
+        InputSource::SystemOutput {
+            sink: Some("sink2".to_owned())
+        }
+    );
+    assert_eq!(app.current_input_label(), "System audio — USB DAC");
+    let header_screen = screen_text(&render_to_terminal(&app, 100, 30));
+    assert!(
+        header_screen.contains("System audio — USB DAC"),
+        "{header_screen}"
+    );
+
+    app.handle_key(ctrl('r'), &client);
+    let starts = client.start_requests();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(
+        starts[1].input,
+        InputSource::SystemOutput {
+            sink: Some("sink2".to_owned())
+        }
+    );
+
+    // Microphone rows still resolve to Microphone (specific mic and default mic).
+    app.handle_key(key('d'), &client);
+    app.handle_key(key('i'), &client);
+    assert_eq!(overlay_selected(&app), 5, "specific sink row preselected");
+    move_overlay_to(&mut app, &client, 2);
+    app.handle_key(plain(KeyCode::Enter), &client);
+    assert_eq!(
+        app.input,
+        InputSource::Microphone {
+            device: Some("mic2".to_owned())
+        }
+    );
+    app.handle_key(key('i'), &client);
+    move_overlay_to(&mut app, &client, 0);
+    app.handle_key(plain(KeyCode::Enter), &client);
+    assert_eq!(app.input, InputSource::Microphone { device: None });
+}
+
+#[test]
+fn settings_overlay_system_audio_default_available_when_inventory_empty_or_fails() {
+    let client = FakeClient::default();
+    let mut app = AppState::new();
+
+    // Empty inventory (default list_inputs_result is Ok(vec![])).
+    app.handle_key(key('i'), &client);
+    let screen = screen_text(&render_to_terminal(&app, 100, 30));
+    assert!(screen.contains("System audio (default output)"), "{screen}");
+    move_overlay_to(&mut app, &client, 1);
+    app.handle_key(plain(KeyCode::Enter), &client);
+    assert_eq!(app.input, InputSource::SystemOutput { sink: None });
+
+    // Inventory error still allows the synthetic default output row.
+    client.set_list_inputs(Err(ClientError::Unavailable("pactl missing".to_owned())));
+    app.handle_key(key('i'), &client);
+    assert_eq!(overlay_selected(&app), 1);
+    app.handle_key(plain(KeyCode::Enter), &client);
+    assert_eq!(app.input, InputSource::SystemOutput { sink: None });
 }

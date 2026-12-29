@@ -1,4 +1,4 @@
-//! Microphone capture actor backed by `pw-record` or `parecord`.
+//! Microphone and system-output (sink monitor) capture actor backed by `pw-record` or `parecord`.
 //!
 //! A dedicated stdout reader thread reassembles 2-byte `s16le` frames across
 //! arbitrary read boundaries, converts to `f32` via `i16 / 32768.0`, and emits
@@ -22,7 +22,11 @@ use crossbeam_channel::{Receiver, SendTimeoutError, Sender, bounded};
 use mg_asr_core::input::InputSource;
 
 use crate::backend::{CaptureBackend, select_backend};
-use crate::command::{find_on_path, microphone_args, summarize_stderr};
+use crate::command::{
+    find_on_path, microphone_args, pipewire_system_output_args, pulse_system_output_args,
+    summarize_stderr,
+};
+use crate::devices::default_sink_name;
 use crate::error::AudioError;
 
 /// Samples per 100 ms chunk at 16 kHz mono.
@@ -102,33 +106,58 @@ impl Drop for CaptureHandle {
     }
 }
 
-/// Spawn microphone capture for `source`.
+/// Spawn microphone or system-output (sink monitor) capture for `source`.
 ///
 /// Selects native PipeWire (`pw-record`) when `pactl info` reports PipeWire and
 /// `pw-record` exists on `PATH`, otherwise `parecord`. Requests 16 kHz mono
 /// `s16le` and yields 16 kHz mono `f32` in `[-1, 1]` in 1,600-sample chunks.
 ///
-/// Returns `AudioError::NotImplemented` for `InputSource::SystemOutput` in Phase 2
-/// and `AudioError::Unavailable` when required capture binaries are missing.
+/// For [`InputSource::SystemOutput`] with `sink: None`:
+/// - PipeWire resolves the default sink at Start (`pactl get-default-sink`, fallback
+///   `Default Sink:` in `pactl info`) and targets that sink with monitor stream
+///   properties (`stream.capture.sink=true`, `node.dont-fallback=true`,
+///   `node.dont-reconnect=true`). If resolution fails, returns
+///   [`AudioError::Unavailable`] without spawning any recorder.
+/// - Pulse/PipeWire-Pulse targets `@DEFAULT_MONITOR@`; specific sinks target
+///   `<sink>.monitor`. Never captures a microphone or raw ALSA device.
+///
+/// Returns [`AudioError::Unavailable`] when required capture binaries are missing
+/// or the requested target cannot be resolved.
 pub fn spawn_capture(
     source: InputSource,
 ) -> Result<(CaptureHandle, Receiver<AudioEvent>), AudioError> {
-    let InputSource::Microphone { device } = source else {
-        return Err(AudioError::NotImplemented(
-            "system-output capture is not implemented in Phase 2".to_owned(),
-        ));
+    let backend = select_backend();
+    let (program_name, args) = match &source {
+        InputSource::Microphone { device } => {
+            let program_name = match backend {
+                CaptureBackend::PipeWire => "pw-record",
+                CaptureBackend::Pulse => "parecord",
+            };
+            (program_name, microphone_args(backend, device.as_deref()))
+        }
+        InputSource::SystemOutput { sink } => match backend {
+            CaptureBackend::PipeWire => {
+                let target = resolve_pipewire_sink(sink.as_deref())?;
+                ("pw-record", pipewire_system_output_args(&target))
+            }
+            CaptureBackend::Pulse => {
+                let device_arg = match sink.as_deref() {
+                    Some(value) if value.trim().is_empty() => {
+                        return Err(AudioError::Unavailable(
+                            "system-output sink name must not be empty".to_owned(),
+                        ));
+                    }
+                    Some(value) => format!("{value}.monitor"),
+                    None => "@DEFAULT_MONITOR@".to_owned(),
+                };
+                ("parecord", pulse_system_output_args(&device_arg))
+            }
+        },
     };
 
-    let backend = select_backend();
-    let program_name = match backend {
-        CaptureBackend::PipeWire => "pw-record",
-        CaptureBackend::Pulse => "parecord",
-    };
     let program_path = find_on_path(program_name).ok_or_else(|| {
         AudioError::Unavailable(format!("{program_name} is not available on PATH"))
     })?;
-    let args = microphone_args(backend, device.as_deref());
-
     let mut command = Command::new(&program_path);
     command
         .args(&args)
@@ -248,6 +277,21 @@ pub fn spawn_capture(
         },
         rx,
     ))
+}
+
+fn resolve_pipewire_sink(sink: Option<&str>) -> Result<String, AudioError> {
+    match sink {
+        Some(value) if value.trim().is_empty() => Err(AudioError::Unavailable(
+            "system-output sink name must not be empty".to_owned(),
+        )),
+        Some(value) => Ok(value.to_owned()),
+        None => default_sink_name().ok_or_else(|| {
+            AudioError::Unavailable(
+                "could not resolve default sink for system-output capture (pactl get-default-sink and Default Sink in pactl info unavailable)"
+                    .to_owned(),
+            )
+        }),
+    }
 }
 
 fn lock_child(child: &Arc<Mutex<Child>>) -> MutexGuard<'_, Child> {

@@ -1,4 +1,4 @@
-//! Microphone input inventory via `pactl`.
+//! Microphone and system-output (sink) input inventory via `pactl`.
 
 use std::collections::HashSet;
 
@@ -8,25 +8,41 @@ use serde_json::Value;
 use crate::command::run_pactl;
 use crate::error::AudioError;
 
-/// List available microphones (`InputKind::Microphone`).
+/// List available microphones (`InputKind::Microphone`) and system outputs
+/// (`InputKind::SystemOutput`, one per sink, never an "all system audio" entry).
 ///
-/// Parses `pactl -f json list sources`, falling back to `pactl list short sources`
-/// when JSON output is unsupported or malformed. Monitor sources are excluded so
-/// Phase 2 lists microphones only. The default source comes from
-/// `pactl get-default-source` or the `Default Source:` line of `pactl info`.
-/// Missing `pactl` returns [`AudioError::Unavailable`].
+/// Microphones come from `pactl -f json list sources` (falling back to
+/// `pactl list short sources`), excluding monitor sources. Sinks come from
+/// `pactl -f json list sinks` (falling back to `pactl list short sinks`) and are
+/// labelled `System audio — <description>`; sink-listing failures degrade to
+/// microphones only. Defaults come from `pactl get-default-source` /
+/// `pactl get-default-sink` or the `Default Source:` / `Default Sink:` lines of
+/// `pactl info`. Missing `pactl` returns [`AudioError::Unavailable`].
 pub fn list_inputs() -> Result<Vec<InputDevice>, AudioError> {
     let mut devices = match list_sources_json() {
         Some(devices) => devices,
         None => list_sources_short()?,
     };
-    dedup_by_id(&mut devices);
-
     if let Some(default_name) = default_source_name() {
         for device in &mut devices {
             device.is_default = device.id == default_name;
         }
     }
+
+    let mut sinks = match list_sinks_json() {
+        Some(sinks) => sinks,
+        None => list_sinks_short().unwrap_or_default(),
+    };
+    if let Some(default_name) = default_sink_name() {
+        for sink in &mut sinks {
+            sink.is_default = sink.id == default_name;
+        }
+    }
+
+    // Keep inventory IDs unique (microphone entry wins if a helper reports the
+    // same name for both a source and a sink).
+    devices.extend(sinks);
+    dedup_by_id(&mut devices);
     Ok(devices)
 }
 
@@ -75,15 +91,84 @@ fn list_sources_json() -> Option<Vec<InputDevice>> {
 }
 
 fn list_sources_short() -> Result<Vec<InputDevice>, AudioError> {
-    let out = run_pactl(&["list", "short", "sources"])?;
+    let names = list_short_names("sources")?;
+    Ok(names
+        .into_iter()
+        .filter(|name| !name.ends_with(".monitor"))
+        .map(|name| InputDevice {
+            id: name.clone(),
+            label: name,
+            kind: InputKind::Microphone,
+            is_default: false,
+        })
+        .collect())
+}
+
+fn list_sinks_json() -> Option<Vec<InputDevice>> {
+    let out = run_pactl(&["-f", "json", "list", "sinks"]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let entries = value.as_array()?;
+    let mut sinks = Vec::new();
+    for entry in entries {
+        let Some(name) = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                entry
+                    .get("properties")
+                    .and_then(|p| p.get("device.description"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(name);
+        sinks.push(InputDevice {
+            id: name.to_owned(),
+            label: format!("System audio — {description}"),
+            kind: InputKind::SystemOutput,
+            is_default: false,
+        });
+    }
+    Some(sinks)
+}
+
+fn list_sinks_short() -> Result<Vec<InputDevice>, AudioError> {
+    let names = list_short_names("sinks")?;
+    Ok(names
+        .into_iter()
+        .map(|name| InputDevice {
+            label: format!("System audio — {name}"),
+            id: name,
+            kind: InputKind::SystemOutput,
+            is_default: false,
+        })
+        .collect())
+}
+
+fn list_short_names(kind: &str) -> Result<Vec<String>, AudioError> {
+    debug_assert!(kind == "sources" || kind == "sinks");
+    let out = run_pactl(&["list", "short", kind])?;
     if !out.status.success() {
         return Err(AudioError::Unavailable(format!(
-            "pactl failed to list sources ({})",
+            "pactl failed to list {kind} ({})",
             out.status
         )));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut devices = Vec::new();
+    let mut names = Vec::new();
     for line in text.lines() {
         let mut cols = line.split_whitespace();
         let Some(first) = cols.next() else {
@@ -96,17 +181,9 @@ fn list_sources_short() -> Result<Vec<InputDevice>, AudioError> {
             None if first.parse::<u64>().is_err() => first,
             None => continue,
         };
-        if name.ends_with(".monitor") {
-            continue;
-        }
-        devices.push(InputDevice {
-            id: name.to_owned(),
-            label: name.to_owned(),
-            kind: InputKind::Microphone,
-            is_default: false,
-        });
+        names.push(name.to_owned());
     }
-    Ok(devices)
+    Ok(names)
 }
 
 fn is_monitor_source(entry: &Value, name: &str) -> bool {
@@ -131,7 +208,18 @@ fn is_monitor_source(entry: &Value, name: &str) -> bool {
 }
 
 fn default_source_name() -> Option<String> {
-    if let Ok(out) = run_pactl(&["get-default-source"])
+    default_named_entity("get-default-source", "default source")
+}
+
+/// Resolve the current default sink name via `pactl get-default-sink`, falling
+/// back to the `Default Sink:` line of `pactl info`. Shared with capture so
+/// `SystemOutput { sink: None }` resolves the default sink at Start.
+pub(crate) fn default_sink_name() -> Option<String> {
+    default_named_entity("get-default-sink", "default sink")
+}
+
+fn default_named_entity(subcommand: &str, info_key: &str) -> Option<String> {
+    if let Ok(out) = run_pactl(&[subcommand])
         && out.status.success()
         && let Some(name) = String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -148,7 +236,7 @@ fn default_source_name() -> Option<String> {
     let text = String::from_utf8_lossy(&out.stdout);
     for line in text.lines() {
         if let Some((key, value)) = line.trim().split_once(':')
-            && key.trim().eq_ignore_ascii_case("default source")
+            && key.trim().eq_ignore_ascii_case(info_key)
         {
             let name = value.trim();
             if !name.is_empty() {

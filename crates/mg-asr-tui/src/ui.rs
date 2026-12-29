@@ -376,33 +376,45 @@ fn render_settings_overlay(frame: &mut Frame<'_>, area: Rect, app: &AppState) {
         ));
     } else if app.inputs.is_empty() {
         lines.push(Line::styled(
-            "No microphones reported by audio server (Start will show a clear input error)."
-                .to_owned(),
+            "No devices reported (defaults still selectable).".to_owned(),
             Style::default().fg(Color::DarkGray),
         ));
     }
 
-    let total_rows = 1 + app.inputs.len();
+    let rows_model = app.input_rows();
+    let total_rows = rows_model.len();
     let remaining = inner_h.saturating_sub(lines.len());
     let visible_count = remaining.min(total_rows);
 
-    if visible_count > 0 {
+    if visible_count > 0 && total_rows > 0 {
         let selected = match &app.overlay {
             Overlay::Settings(s) => s.selected.min(total_rows - 1),
             Overlay::None => 0,
         };
         let max_start = total_rows - visible_count;
         let start = selected.saturating_sub(visible_count / 2).min(max_start);
-        for row in start..start + visible_count {
+        for (row, row_model) in rows_model
+            .iter()
+            .enumerate()
+            .take(start + visible_count)
+            .skip(start)
+        {
             let is_selected = row == selected;
-            let label = if row == 0 {
-                "Default microphone (server default)".to_owned()
-            } else {
-                let dev = &app.inputs[row - 1];
-                if dev.is_default {
-                    format!("{} (default)", dev.label)
-                } else {
-                    dev.label.clone()
+            let label = match row_model {
+                crate::app::InputRow::DefaultMicrophone => {
+                    "Default microphone (server default)".to_owned()
+                }
+                crate::app::InputRow::DefaultSystemOutput => {
+                    "System audio (default output)".to_owned()
+                }
+                crate::app::InputRow::Device(idx) => {
+                    let dev = &app.inputs[*idx];
+                    let clean_label = clean_for_display(&dev.label);
+                    if dev.is_default {
+                        format!("{clean_label} (default)")
+                    } else {
+                        clean_label.into_owned()
+                    }
                 }
             };
             let prefix = if is_selected { "> " } else { "  " };

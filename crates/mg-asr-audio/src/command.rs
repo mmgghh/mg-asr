@@ -110,6 +110,52 @@ pub(crate) fn microphone_args(backend: CaptureBackend, device: Option<&str>) -> 
     }
 }
 
+/// PipeWire stream properties forcing monitor (sink) capture with no fallback
+/// to a microphone/default source and no automatic reconnect to another node.
+pub(crate) const SYSTEM_CAPTURE_PROPERTIES_JSON: &str =
+    r#"{"stream.capture.sink":true,"node.dont-fallback":true,"node.dont-reconnect":true}"#;
+
+/// Build the argument vector for PipeWire native monitor capture of a resolved sink.
+///
+/// `--target <sink>` and `-P <json>` are separate argv elements (no shell), and the
+/// trailing `-` tells `pw-record` to write raw PCM to stdout.
+pub(crate) fn pipewire_system_output_args(sink: &str) -> Vec<OsString> {
+    [
+        "--raw",
+        "--format=s16",
+        "--rate=16000",
+        "--channels=1",
+        "--target",
+        sink,
+        "-P",
+        SYSTEM_CAPTURE_PROPERTIES_JSON,
+        "-",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect()
+}
+
+/// Build the argument vector for Pulse/PipeWire-Pulse monitor capture via `parecord`.
+///
+/// `device_arg` is `<sink>.monitor` for a specific sink, or `@DEFAULT_MONITOR@`
+/// for the default-output option. Like microphone capture, no positional output
+/// filename is passed so `parecord` writes raw PCM to stdout.
+pub(crate) fn pulse_system_output_args(device_arg: &str) -> Vec<OsString> {
+    [
+        "--raw".to_owned(),
+        format!("--device={device_arg}"),
+        "--rate=16000".to_owned(),
+        "--channels=1".to_owned(),
+        "--format=s16le".to_owned(),
+        "--client-name=mg-asr".to_owned(),
+        "--stream-name=mg-asr".to_owned(),
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect()
+}
+
 /// Produce a short, single-line, control-character-free summary of a bounded stderr tail.
 pub(crate) fn summarize_stderr(tail: &Arc<Mutex<Vec<u8>>>, max_chars: usize) -> String {
     let bytes = tail.lock().map(|guard| guard.clone()).unwrap_or_default();

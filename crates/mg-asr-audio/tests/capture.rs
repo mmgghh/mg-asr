@@ -846,20 +846,21 @@ fn missing_capture_binaries_return_unavailable() {
 }
 
 #[test]
-fn system_output_returns_not_implemented_in_phase2() {
+fn system_output_is_supported_since_task_4_1() {
     let _lock = lock_tests();
-    let fake = FakeAudio::new("not-implemented");
+    let fake = FakeAudio::new("system-output-supported");
+    fake.add_parecord();
+    fake.write_state("info", "Server Name: pulseaudio\nDefault Sink: sink0\n");
     let _env = fake_env(&fake);
 
-    match spawn_capture(InputSource::SystemOutput { sink: None }) {
-        Err(AudioError::NotImplemented(_)) => {}
-        other => panic!("expected NotImplemented for default SystemOutput, got {other:?}"),
-    }
-    match spawn_capture(InputSource::SystemOutput {
-        sink: Some("alsa_output.pci.analog-stereo".to_owned()),
-    }) {
-        Err(AudioError::NotImplemented(_)) => {}
-        other => panic!("expected NotImplemented for named SystemOutput, got {other:?}"),
+    for source in [
+        InputSource::SystemOutput { sink: None },
+        InputSource::SystemOutput {
+            sink: Some("alsa_output.pci.analog-stereo".to_owned()),
+        },
+    ] {
+        let (handle, _rx) = spawn_capture(source).expect("SystemOutput capture is supported");
+        handle.stop();
     }
 }
 
