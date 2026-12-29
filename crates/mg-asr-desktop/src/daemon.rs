@@ -171,7 +171,7 @@ async fn bus_watchdog(conn: zbus::Connection) {
 }
 
 async fn run_daemon_async(
-    options: DaemonOptions,
+    mut options: DaemonOptions,
     mut stop_rx: watch::Receiver<bool>,
     ready_tx: Option<mpsc::SyncSender<Result<bool, String>>>,
 ) -> Result<DaemonExit, String> {
@@ -179,6 +179,28 @@ async fn run_daemon_async(
     let handle_signals = options.handle_signals;
     let prewarm = options.prewarm_runtime;
     let register_host_app = options.register_host_app;
+    // Spawn global shortcuts automatically only when no ShortcutHooks were injected
+    // (injected fakes in tests suppress portal/X11 startup entirely). Shortcuts never
+    // start on NameTaken daemons because startup happens after name ownership below.
+    let auto_shortcuts = options.shortcut_hooks.is_none() && options.enable_shortcuts;
+    let mut daemon_shortcut_hooks: Option<Arc<crate::shortcuts::DaemonShortcutHooks>> = None;
+    if auto_shortcuts {
+        let cfg_path = options
+            .config_path
+            .clone()
+            .unwrap_or_else(mg_asr_core::paths::config_path);
+        let cfg = mg_asr_core::load_config_from(&cfg_path)
+            .map(|(c, _)| c)
+            .unwrap_or_default();
+        let hooks = Arc::new(crate::shortcuts::DaemonShortcutHooks::with_runtime_handle(
+            &cfg.shortcuts,
+            cfg.general.push_to_talk,
+            crate::shortcuts::ShortcutSessionEnv::from_env(),
+            Some(Handle::current()),
+        ));
+        options.shortcut_hooks = Some(hooks.clone() as Arc<dyn crate::service::ShortcutHooks>);
+        daemon_shortcut_hooks = Some(hooks);
+    }
     let service = DaemonService::new(options);
 
     let builder = match bus_address {
@@ -286,6 +308,12 @@ async fn run_daemon_async(
                 sig_ids.push(id);
             }
         }
+    }
+
+    // Start global shortcut bridge after owning the D-Bus name (never on NameTaken
+    // or before serving). Startup is non-blocking: bridge thread does all I/O.
+    if let Some(hooks) = daemon_shortcut_hooks {
+        hooks.start(service.clone());
     }
 
     send_ready(&ready_tx, Ok(true));

@@ -11,6 +11,7 @@ pub mod dbus;
 pub mod identity;
 pub mod probe;
 pub mod service;
+pub mod shortcuts;
 
 pub use clipboard::{ClipboardBackendKind, ClipboardError, SystemClipboard, system_clipboard};
 pub use daemon::{
@@ -18,3 +19,6 @@ pub use daemon::{
 };
 pub use dbus::{INTERFACE_NAME, OBJECT_PATH, SERVICE_NAME};
 pub use service::{DaemonService, DeliveryHooks, ShortcutHooks};
+pub use shortcuts::{
+    BindingReport, ShortcutCommand, ShortcutError, ShortcutRuntime, spawn_shortcuts,
+};

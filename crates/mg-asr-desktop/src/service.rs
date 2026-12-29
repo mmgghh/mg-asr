@@ -70,6 +70,14 @@ pub trait ShortcutHooks: Send + Sync {
     fn available(&self) -> bool {
         false
     }
+
+    /// Non-transcript shortcut warnings (e.g. manual CLI binding instructions).
+    fn warnings(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Stop background shortcut sources and release grabs/sessions. Idempotent.
+    fn shutdown(&self) {}
 }
 
 /// `ClipboardSink` that always returns a fixed non-transcript reason.
@@ -121,6 +129,9 @@ pub struct DaemonOptions {
     pub prewarm_runtime: bool,
     /// Spawn portal host-app identity registration when a graphical session is plausible.
     pub register_host_app: bool,
+    /// Spawn global shortcut listeners automatically in the daemon runner when
+    /// `shortcut_hooks` was not explicitly injected (`None`). Defaults to `true`.
+    pub enable_shortcuts: bool,
 }
 
 impl Default for DaemonOptions {
@@ -140,6 +151,7 @@ impl Default for DaemonOptions {
             handle_signals: true,
             prewarm_runtime: true,
             register_host_app: true,
+            enable_shortcuts: true,
         }
     }
 }
@@ -534,6 +546,12 @@ impl DaemonService {
     }
 
     pub fn toggle(&self, language: &str) -> Result<(), String> {
+        let _guard = lock(&self.inner.transition_lock);
+        self.toggle_locked(language)
+    }
+
+    /// Toggle implementation assuming `transition_lock` is already held by caller.
+    fn toggle_locked(&self, language: &str) -> Result<(), String> {
         let requested_lang = match language.trim() {
             "" => None,
             "en" => Some(Language::En),
@@ -546,7 +564,6 @@ impl DaemonService {
             }
         };
 
-        let _guard = lock(&self.inner.transition_lock);
         let runtime = self.ensure_runtime()?;
         match runtime.snapshot().phase {
             SessionPhase::Listening => {
@@ -588,6 +605,31 @@ impl DaemonService {
         runtime
             .command(RuntimeCommand::Start(request))
             .map_err(|err| err.to_string())
+    }
+
+    /// Handle one global shortcut command with phase-safe dispatch under
+    /// `transition_lock`. Never opens a TUI and never surfaces `Finishing` errors
+    /// for shortcut toggles (they are ignored before calling `toggle`).
+    pub fn handle_shortcut_command(
+        &self,
+        command: crate::shortcuts::ShortcutCommand,
+    ) -> Result<(), String> {
+        use crate::shortcuts::ServiceAction;
+
+        let _guard = lock(&self.inner.transition_lock);
+        let phase = self.current_snapshot().phase;
+        match crate::shortcuts::dispatch_for_phase(&command, phase) {
+            None => Ok(()),
+            Some(ServiceAction::Stop) => self.stop(),
+            Some(ServiceAction::Toggle) => self.toggle_locked(""),
+            Some(ServiceAction::ToggleLanguage(lang)) => {
+                let code = match lang {
+                    Language::En => "en",
+                    Language::Fa => "fa",
+                };
+                self.toggle_locked(code)
+            }
+        }
     }
 
     pub fn get_snapshot(&self) -> SessionSnapshot {
@@ -671,6 +713,8 @@ impl Drop for ServiceInner {
 }
 
 fn shutdown_service_inner(inner: &ServiceInner) {
+    // Stop global shortcuts first so no new hotkey commands race runtime shutdown.
+    inner.shortcut_hooks.shutdown();
     let (stop, join, handle) = {
         let mut state = lock(&inner.runtime_state);
         state.shutting_down = true;
@@ -760,7 +804,11 @@ fn phase_slug(phase: SessionPhase) -> &'static str {
 }
 
 struct DefaultShortcutHooks;
-impl ShortcutHooks for DefaultShortcutHooks {}
+impl ShortcutHooks for DefaultShortcutHooks {
+    fn warnings(&self) -> Vec<String> {
+        vec![crate::shortcuts::manual_shortcut_instructions().to_owned()]
+    }
+}
 
 struct NoopDeliveryHooks;
 impl DeliveryHooks for NoopDeliveryHooks {
@@ -886,6 +934,11 @@ fn build_doctor_json(ctx: &DoctorContext<'_>) -> String {
             "ASR model files (en-fa.tzf, silero_vad.onnx) were not found in model search paths"
                 .to_owned(),
         );
+    }
+    for w in ctx.shortcut_hooks.warnings() {
+        if !w.trim().is_empty() && !warnings.contains(&w) {
+            warnings.push(w);
+        }
     }
 
     let value = json!({

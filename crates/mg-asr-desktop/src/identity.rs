@@ -8,11 +8,83 @@
 
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ashpd::AppID;
 
 use crate::probe::APP_ID;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Coalescing, once-per-process tracker for host-app registration on ashpd's
+/// shared portal connection.
+///
+/// Concurrent callers (daemon startup registration and the GlobalShortcuts
+/// portal worker) share a single in-flight `register_host_app` future instead of
+/// issuing competing `Register` calls. Failed attempts are not cached in the
+/// `OnceCell`, so later callers retry cleanly and `last_error` surfaces the
+/// reason for `Doctor` warnings.
+pub struct HostAppRegistration {
+    cell: tokio::sync::OnceCell<()>,
+    last_error: Mutex<Option<String>>,
+}
+
+impl HostAppRegistration {
+    pub const fn new() -> Self {
+        Self {
+            cell: tokio::sync::OnceCell::const_new(),
+            last_error: Mutex::new(None),
+        }
+    }
+
+    pub async fn ensure_registered(&self, timeout: Duration) -> Result<(), String> {
+        match self
+            .cell
+            .get_or_try_init(|| async {
+                match register_host_app_bounded(timeout).await {
+                    Ok(()) => Ok(()),
+                    Err(err) => {
+                        *lock(&self.last_error) = Some(err.clone());
+                        Err(err)
+                    }
+                }
+            })
+            .await
+        {
+            Ok(()) => {
+                *lock(&self.last_error) = None;
+                Ok(())
+            }
+            Err(err) => Err(err.clone()),
+        }
+    }
+
+    pub fn is_registered(&self) -> bool {
+        self.cell.get().is_some()
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        lock(&self.last_error).clone()
+    }
+}
+
+impl Default for HostAppRegistration {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Process-wide shared host-app registration tracker.
+pub static HOST_APP_REGISTRATION: HostAppRegistration = HostAppRegistration::new();
+
+/// Ensure host app `org.mgasr.MgAsr` is registered on ashpd's shared portal
+/// connection, coalescing concurrent callers and bounding with `timeout`.
+pub async fn ensure_host_app_registered(timeout: Duration) -> Result<(), String> {
+    HOST_APP_REGISTRATION.ensure_registered(timeout).await
+}
 
 /// Default bound on `register_host_app` (seconds-scale, never blocks startup).
 pub const DEFAULT_REGISTER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -92,7 +164,7 @@ pub fn spawn_host_app_registration_for_session(
         return false;
     }
     handle.spawn(async move {
-        let _ = register_host_app_bounded(timeout).await;
+        let _ = ensure_host_app_registered(timeout).await;
     });
     true
 }

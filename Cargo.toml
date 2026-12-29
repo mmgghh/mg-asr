@@ -49,6 +49,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 zbus = { version = "~5.13.2", default-features = false, features = ["tokio", "blocking-api"] }
 ashpd = "0.12.3"
 oo7 = { version = "0.5.0", default-features = false, features = ["tokio", "native_crypto"] }
+x11rb = { version = "0.14.0", default-features = false, features = ["xkb"] }
 
 # TUI and CLI
 ratatui = "0.29"
