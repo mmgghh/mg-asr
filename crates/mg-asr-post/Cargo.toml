@@ -7,6 +7,9 @@ license.workspace = true
 description = "Deterministic text normalization, insert-only punctuation adapters, and rewrite guards."
 
 [dependencies]
+mg-asr-core.workspace = true
+unicode-normalization.workspace = true
+unicode_categories.workspace = true
 
 [dev-dependencies]
 sherpa-onnx.workspace = true
