@@ -87,10 +87,13 @@ taskset -c 0-3 ./target/release/mg-asr-bench engine \
 taskset -c 0-3 ./target/release/mg-asr-bench engine \
   --audio bench/fixtures/fa.wav --lang fa --threads 4 --beam 4 --low-cpu
 
-# File path with English post-processing on and off (and Persian normalization)
-taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/en.wav --lang en --threads 4 --beam 4 --low-cpu --output -
-taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/en.wav --lang en --threads 4 --beam 4 --low-cpu --no-postproc --output -
-taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/fa.wav --lang fa --threads 4 --beam 4 --low-cpu --output -
+# File mode reads config; isolate XDG_CONFIG_HOME so documented postproc scenarios
+# are reproducible regardless of the user's personal config.toml.
+file_cfg=$(mktemp -d /tmp/opencode/mg-asr-file-config.XXXXXX)
+XDG_CONFIG_HOME="$file_cfg" taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/en.wav --lang en --threads 4 --beam 4 --low-cpu --output -
+XDG_CONFIG_HOME="$file_cfg" taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/en.wav --lang en --threads 4 --beam 4 --low-cpu --no-postproc --output -
+XDG_CONFIG_HOME="$file_cfg" taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/fa.wav --lang fa --threads 4 --beam 4 --low-cpu --output -
+rm -rf "$file_cfg"
 
 # Optional Persian async punctuation worker (only if the pack is shipped).
 # Derive the whitespace-joined corpus from the committed JSONL fixture:
@@ -120,15 +123,13 @@ wait "$long_pid"
 dbus-run-session -- bash -s <<'EOF'
 repo="$PWD"; base=$(mktemp -d /tmp/opencode/mg-asr-idle.XXXXXX)
 export XDG_CONFIG_HOME="$base/config" XDG_STATE_HOME="$base/state" XDG_DATA_HOME="$base/data"
-export MG_ASR_MODEL_DIR=/usr/local/share/tinyasr/models
+export MG_ASR_MODEL_DIR="${MG_ASR_MODEL_DIR:-$repo/models/tinyasr}"
 export MG_ASR_EN_PUNCT_DIR="$repo/models/en-punctuation"
 if [ "${POSTPROC_ENABLED:-true}" = "false" ]; then
   mkdir -p "$base/config/mg-asr"
   printf 'version = 1\n[postproc]\nenabled = false\n' > "$base/config/mg-asr/config.toml"
 fi
 env -u WAYLAND_DISPLAY -u DISPLAY "$repo/target/release/mg-asr" daemon --hidden &
-# MG_ASR_MODEL_DIR above defaults to /usr/local/share/tinyasr/models for the
-# recorded run; use "$repo/models/tinyasr" instead after `tools/fetch-models.sh`.
 dpid=$!
 trap 'kill "$dpid" 2>/dev/null || true; wait "$dpid" 2>/dev/null || true; rm -rf "$base"' EXIT
 sleep 5
