@@ -32,8 +32,16 @@ The evaluator also requires:
   each case run through the real deterministic `mg_asr_post::normalize` (plus
   `tidy_english` for English) with no word-sequence change, and `expected`
   word-equivalent to both raw and processed output. Neural punctuation output is
-  additionally verified by the ignored real-model corpus tests:
-  `MG_ASR_EN_PUNCT_DIR=models/en-punctuation MG_ASR_FA_PUNCT_DIR=models/fa-punctuation MG_ASR_FA_PUNCT_WORKER=target/debug/mg-asr-fa-punct cargo test --offline --locked -p mg-asr-post --test postproc_corpus -- --ignored`.
+  additionally verified by the ignored real-model corpus tests (run from repo root;
+  absolute paths are required because Cargo executes integration tests inside the
+  package directory, and explicitly set missing paths now fail instead of skipping):
+  ```bash
+  MG_ASR_EN_PUNCT_DIR="$PWD/models/en-punctuation" \
+  MG_ASR_FA_PUNCT_DIR="$PWD/models/fa-punctuation" \
+  MG_ASR_FA_PUNCT_WORKER="$PWD/target/release/mg-asr-fa-punct" \
+  cargo test --offline --locked -p mg-asr-post --test postproc_corpus -- --ignored --nocapture
+  ```
+  Expect `2 passed` and the printed checked-case counts (25 English, 28 Persian).
 
 ## Release commands
 
@@ -73,7 +81,7 @@ taskset -c 0-3 ./target/release/mg-asr file bench/fixtures/fa.wav --lang fa --th
 
 # Optional Persian async punctuation worker (only if the pack is shipped).
 # Derive the whitespace-joined corpus from the committed JSONL fixture:
-mkdir -p /tmp/opencode/postproc
+mkdir -p /tmp/opencode/postproc /tmp/opencode/v1
 jq -r .raw bench/fixtures/postproc/fa.jsonl | paste -sd' ' - > /tmp/opencode/postproc/fa-corpus.txt
 taskset -c 0-3 ./target/release/mg-asr-fa-punct --bench \
   --model-dir models/fa-punctuation \
@@ -83,6 +91,7 @@ taskset -c 0-3 ./target/release/mg-asr-fa-punct --bench \
 # RSS growth is (sampled max VmRSS after model warmup - post-warmup baseline VmRSS) / 1024;
 # run in background, capture baseline at ~5 s, sample VmRSS from /proc/$pid/status every
 # second (or periodically) until exit, then record rss_growth_mib in the scenario JSON.
+mkdir -p /tmp/opencode/v1
 ffmpeg -hide_banner -loglevel error -y -stream_loop -1 -i bench/fixtures/en.wav \
   -t 3600 -vn -ac 1 -ar 16000 -c:a pcm_s16le /tmp/opencode/long-en-1h.wav
 taskset -c 0-3 ./target/release/mg-asr-bench engine \
@@ -93,22 +102,28 @@ long_pid=$!
 # until the process exits; compute max_rss_kib - baseline_kib (divide by 1024 for MiB).
 wait "$long_pid"
 
-# Daemon idle RSS/CPU harness (repeat for postproc.enabled=true and false):
-dbus-run-session -- bash -c '
-  repo="$PWD"; base=$(mktemp -d /tmp/opencode/mg-asr-idle.XXXXXX)
-  export XDG_CONFIG_HOME="$base/config" XDG_STATE_HOME="$base/state" XDG_DATA_HOME="$base/data"
-  export MG_ASR_MODEL_DIR=/usr/local/share/tinyasr/models
-  export MG_ASR_EN_PUNCT_DIR="$repo/models/en-punctuation"
-  # For postproc-disabled, write version=1 + [postproc] enabled=false under config.
-  env -u WAYLAND_DISPLAY -u DISPLAY "$repo/target/release/mg-asr" daemon --hidden &
-  dpid=$!
-  trap "kill $dpid 2>/dev/null || true; wait $dpid 2>/dev/null || true; rm -rf $base" EXIT
-  sleep 5
-  # RSS: awk "/VmRSS:/ {print \$2}" /proc/$dpid/status  (MiB = KiB / 1024)
-  # CPU: read `utime`+`stime` fields 14/15 of /proc/$dpid/stat before and after
-  # 10 s sleep; percent = ((delta_ticks / 100) / 10) * 100.
-  # Children: check /proc/$dpid/task/*/children (must show no mg-asr-fa-punct).
-'
+# Daemon idle RSS/CPU harness (repeat for postproc.enabled=true and false;
+# set POSTPROC_ENABLED=false for the disabled run to write the config override):
+dbus-run-session -- bash -s <<'EOF'
+repo="$PWD"; base=$(mktemp -d /tmp/opencode/mg-asr-idle.XXXXXX)
+export XDG_CONFIG_HOME="$base/config" XDG_STATE_HOME="$base/state" XDG_DATA_HOME="$base/data"
+export MG_ASR_MODEL_DIR=/usr/local/share/tinyasr/models
+export MG_ASR_EN_PUNCT_DIR="$repo/models/en-punctuation"
+if [ "${POSTPROC_ENABLED:-true}" = "false" ]; then
+  mkdir -p "$base/config/mg-asr"
+  printf 'version = 1\n[postproc]\nenabled = false\n' > "$base/config/mg-asr/config.toml"
+fi
+env -u WAYLAND_DISPLAY -u DISPLAY "$repo/target/release/mg-asr" daemon --hidden &
+dpid=$!
+trap 'kill "$dpid" 2>/dev/null || true; wait "$dpid" 2>/dev/null || true; rm -rf "$base"' EXIT
+sleep 5
+rss_kib=$(awk '/VmRSS:/ {print $2}' "/proc/$dpid/status")
+c0=$(awk '{print $14 + $15}' "/proc/$dpid/stat")
+sleep 10
+c1=$(awk '{print $14 + $15}' "/proc/$dpid/stat")
+awk -v r="$rss_kib" -v a="$c0" -v b="$c1" 'BEGIN { printf "rss_mib=%.2f idle_cpu_pct=%.2f\n", r/1024, ((b-a)/100.0)/10.0*100.0 }'
+find "/proc/$dpid/task" -name children -exec cat {} +   # must be empty (no mg-asr-fa-punct)
+EOF
 ```
 
 Record every measured value, exact command, binary/package SHA-256, host CPU

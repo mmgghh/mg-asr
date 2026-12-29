@@ -234,11 +234,17 @@ fn dev_pack_dir(subdir: &str) -> PathBuf {
 fn real_model_english_corpus_preserves_word_sequences() {
     use mg_asr_post::{EnglishPunctuator, Punctuator, normalize, words_equivalent};
 
-    let dir = std::env::var_os("MG_ASR_EN_PUNCT_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dev_pack_dir("en-punctuation"));
+    let configured = std::env::var_os("MG_ASR_EN_PUNCT_DIR").filter(|v| !v.is_empty());
+    let dir = match &configured {
+        Some(dir) => PathBuf::from(dir),
+        None => dev_pack_dir("en-punctuation"),
+    };
     if !EnglishPunctuator::is_available(&dir) {
+        assert!(
+            configured.is_none(),
+            "MG_ASR_EN_PUNCT_DIR is set but pack is unavailable at {}",
+            dir.display()
+        );
         eprintln!(
             "skipping real-model English corpus test: pack missing at {}",
             dir.display()
@@ -262,6 +268,7 @@ fn real_model_english_corpus_preserves_word_sequences() {
         checked >= 20,
         "expected >=20 English cases, checked {checked}"
     );
+    eprintln!("real-model English corpus checked {checked} cases");
 }
 
 #[test]
@@ -271,11 +278,17 @@ fn real_model_persian_corpus_preserves_word_sequences() {
 
     use mg_asr_post::{PersianPunctuator, Punctuator, normalize, words_equivalent};
 
-    let dir = std::env::var_os("MG_ASR_FA_PUNCT_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dev_pack_dir("fa-punctuation"));
+    let configured = std::env::var_os("MG_ASR_FA_PUNCT_DIR").filter(|v| !v.is_empty());
+    let dir = match &configured {
+        Some(dir) => PathBuf::from(dir),
+        None => dev_pack_dir("fa-punctuation"),
+    };
     if !PersianPunctuator::is_available(&dir) {
+        assert!(
+            configured.is_none(),
+            "MG_ASR_FA_PUNCT_DIR is set but pack is unavailable at {}",
+            dir.display()
+        );
         eprintln!(
             "skipping real-model Persian corpus test: pack missing at {}",
             dir.display()
@@ -305,4 +318,5 @@ fn real_model_persian_corpus_preserves_word_sequences() {
         checked >= 20,
         "expected >=20 Persian cases, checked {checked}"
     );
+    eprintln!("real-model Persian corpus checked {checked} cases");
 }
