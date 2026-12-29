@@ -8,6 +8,7 @@
 pub mod clipboard;
 pub mod daemon;
 pub mod dbus;
+pub mod delivery;
 pub mod identity;
 pub mod probe;
 pub mod service;
@@ -18,6 +19,10 @@ pub use daemon::{
     DaemonExit, DaemonHandle, DaemonOptions, SpawnedDaemon, run_daemon, spawn_daemon,
 };
 pub use dbus::{INTERFACE_NAME, OBJECT_PATH, SERVICE_NAME};
+pub use delivery::{
+    DeliveryManager, DeliveryManagerHooks, DeliveryOutcome, DeliveryStatusInfo, PasteBackend,
+    PasteError, PasteErrorKind, RestoreTokenStore, WaylandPasteBackend, X11PasteBackend,
+};
 pub use service::{DaemonService, DeliveryHooks, ShortcutHooks};
 pub use shortcuts::{
     BindingReport, ShortcutCommand, ShortcutError, ShortcutRuntime, spawn_shortcuts,

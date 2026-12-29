@@ -7,6 +7,9 @@
 //! - Well-known name `org.mgasr.MgAsr` is requested with `DoNotQueue`. If the name
 //!   is already owned, the second daemon exits cleanly (`DaemonExit::NameTaken`)
 //!   without touching config, models, portals, or the first daemon.
+//! - `DaemonService` auto-wires real clipboard/paste delivery hooks when
+//!   `options.delivery_hooks` is `None` (injected hooks in tests are preserved);
+//!   `CopyLast` stays clipboard-only and `DeliveryIntent::None` never delivers.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -360,6 +360,10 @@ fn render_settings_overlay(frame: &mut Frame<'_>, area: Rect, app: &AppState) {
             app.model_status.persian_punct
         )),
         Line::default(),
+        Line::styled(
+            "Auto-paste sends Ctrl+V to the focused window (including a terminal).".to_owned(),
+            Style::default().fg(Color::DarkGray),
+        ),
         Line::from(Span::styled(
             "Select input (Up/Down or j/k, Enter choose, u refresh):".to_owned(),
             Style::default().add_modifier(Modifier::BOLD),

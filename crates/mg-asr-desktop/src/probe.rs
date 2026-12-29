@@ -269,6 +269,12 @@ impl std::fmt::Debug for RestoreToken {
     }
 }
 
+impl AsRef<str> for RestoreToken {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 fn valid_token_text(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_TOKEN_BYTES as usize && !s.chars().any(char::is_control)
 }
@@ -398,6 +404,11 @@ pub fn save_restore_token(path: &Path, token: &RestoreToken) -> io::Result<u32> 
         drop(f);
         fs::rename(&tmp_path, path)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        // Persist the directory entry so an abrupt power loss cannot resurrect the
+        // pre-rotation token or lose the rename.
+        if let Ok(dir_file) = File::open(parent) {
+            let _ = dir_file.sync_all();
+        }
         Ok(())
     })();
 

@@ -362,7 +362,7 @@ impl SystemClipboard {
             }
             let remaining = deadline.saturating_duration_since(now);
             let budget = remaining.min(X11_PROBE_MAX_BUDGET);
-            if x11_selection_matches(&self.helper, budget, text.as_bytes()) {
+            if x11_selection_matches(&self.helper, budget, Some(text.as_bytes())) {
                 // Ownership confirmed via `xclip -selection clipboard -o`.
                 // NEVER kill child or its process group — it may be the active selection owner.
                 match child.try_wait() {
@@ -435,8 +435,14 @@ fn reap_in_background(mut child: Child) {
 }
 
 /// Run `xclip -selection clipboard -o` bounded by `budget` and compare stdout bytes
-/// to `expected` (never printing either). Kills the query's own process group if hung.
-fn x11_selection_matches(helper: &Path, budget: Duration, expected: &[u8]) -> bool {
+/// to `expected` (never printing either). When `expected` is `None`, succeeds on any
+/// clean `xclip -o` read within `budget`. Kills the query's own process group if hung.
+/// `pub(crate)` so `delivery::x11` shares the exact same bounded read-back logic.
+pub(crate) fn x11_selection_matches(
+    helper: &Path,
+    budget: Duration,
+    expected: Option<&[u8]>,
+) -> bool {
     let mut command = Command::new(helper);
     command
         .args(["-selection", "clipboard", "-o"])
@@ -458,7 +464,9 @@ fn x11_selection_matches(helper: &Path, budget: Duration, expected: &[u8]) -> bo
     };
 
     // Cap read size so hostile `-o` output can neither fill pipe buffers nor exhaust RAM.
-    let cap = expected.len().saturating_add(256);
+    let cap = expected
+        .map(|e| e.len().saturating_add(256))
+        .unwrap_or(16 * 1024 * 1024);
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let spawned = thread::Builder::new()
         .name("mg-asr-xclip-out".to_owned())
@@ -508,16 +516,19 @@ fn x11_selection_matches(helper: &Path, budget: Duration, expected: &[u8]) -> bo
     kill_process_group(pgid);
     drop(reader_handle);
 
-    status.success() && out.map(|bytes| bytes == expected).unwrap_or(false)
+    status.success()
+        && out
+            .map(|bytes| expected.map(|exp| bytes == exp).unwrap_or(true))
+            .unwrap_or(false)
 }
 
-fn kill_and_reap(child: &mut Child, pgid: u32) {
+pub(crate) fn kill_and_reap(child: &mut Child, pgid: u32) {
     kill_process_group(pgid);
     let _ = child.kill();
     let _ = child.wait();
 }
 
-fn kill_process_group(pgid: u32) {
+pub(crate) fn kill_process_group(pgid: u32) {
     #[cfg(unix)]
     {
         if pgid == 0 || pgid > i32::MAX as u32 {

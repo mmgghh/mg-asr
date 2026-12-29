@@ -35,14 +35,18 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::clipboard::{SystemClipboard, find_on_path};
+use crate::delivery::{
+    DeliveryNotifier, DeliveryStatusInfo, PasteCapability, probe_paste_capability,
+    sanitize_error_detail, system_delivery_hooks,
+};
 
 type InputLister = Arc<dyn Fn() -> Result<Vec<InputDevice>, String> + Send + Sync>;
 
-/// Hooks for delivering finished session text (implemented fully by Task 3.4).
+/// Hooks for delivering finished session text (Task 3.4: clipboard + opt-in paste).
 ///
-/// Default implementation is a no-op stub so Task 3.2 wires the trait and event
-/// plumbing without pasting. Implementations must never log or include `text` in
-/// error/status strings.
+/// The default `DaemonOptions.delivery_hooks` (`None`) installs
+/// [`crate::delivery::system_delivery_hooks`] using the resolved clipboard sink.
+/// Implementations must never log or include `text` in error/status strings.
 pub trait DeliveryHooks: Send + Sync {
     fn on_finished(&self, text: &str, intent: DeliveryIntent);
 
@@ -53,6 +57,17 @@ pub trait DeliveryHooks: Send + Sync {
     fn paste_available(&self) -> bool {
         false
     }
+
+    /// Most recent text-free delivery status recorded by the hooks, if any.
+    fn last_delivery_status(&self) -> Option<DeliveryStatusInfo> {
+        None
+    }
+
+    /// Install a text-free delivery notifier (Task 3.5 notification seam).
+    fn set_delivery_notifier(&self, _notifier: Arc<dyn DeliveryNotifier>) {}
+
+    /// Cancel any in-flight paste and release delivery resources (idempotent).
+    fn shutdown(&self) {}
 }
 
 /// Hooks for reporting global-shortcut capability status in `Doctor`.
@@ -119,7 +134,8 @@ pub struct DaemonOptions {
     pub clipboard_backend: Option<String>,
     /// Input inventory function; defaults to `mg_asr_audio::list_inputs`.
     pub input_lister: Option<InputLister>,
-    /// Delivery hooks (`Finished` handling); defaults to no-op stub.
+    /// Delivery hooks (`Finished` handling); `None` auto-wires real clipboard +
+    /// session paste backend (`system_delivery_hooks`) sharing `clipboard`.
     pub delivery_hooks: Option<Arc<dyn DeliveryHooks>>,
     /// Shortcut capability hooks (`Doctor`); defaults to unavailable stub.
     pub shortcut_hooks: Option<Arc<dyn ShortcutHooks>>,
@@ -184,6 +200,7 @@ struct ServiceInner {
     clipboard_available: bool,
     input_lister: InputLister,
     delivery_hooks: Arc<dyn DeliveryHooks>,
+    last_copy_last_status: Mutex<Option<DeliveryStatusInfo>>,
     shortcut_hooks: Arc<dyn ShortcutHooks>,
     english_loaded: Arc<AtomicBool>,
     event_tx: UnboundedSender<String>,
@@ -382,6 +399,10 @@ impl DaemonService {
             ),
         });
 
+        let delivery_hooks = options
+            .delivery_hooks
+            .unwrap_or_else(|| system_delivery_hooks(Arc::clone(&clipboard)));
+
         let (event_tx, event_rx) = unbounded_channel::<String>();
         Self {
             inner: Arc::new(ServiceInner {
@@ -403,9 +424,8 @@ impl DaemonService {
                 input_lister: options
                     .input_lister
                     .unwrap_or_else(|| Arc::new(|| list_inputs().map_err(|err| err.to_string()))),
-                delivery_hooks: options
-                    .delivery_hooks
-                    .unwrap_or_else(|| Arc::new(NoopDeliveryHooks)),
+                delivery_hooks,
+                last_copy_last_status: Mutex::new(None),
                 shortcut_hooks: options
                     .shortcut_hooks
                     .unwrap_or_else(|| Arc::new(DefaultShortcutHooks) as Arc<dyn ShortcutHooks>),
@@ -673,7 +693,27 @@ impl DaemonService {
         if text.is_empty() {
             return Err("no finished transcript text available to copy".to_owned());
         }
-        self.inner.clipboard.copy(&text)
+        // CopyLast ALWAYS uses the clipboard sink only — never auto-paste.
+        let result = self.inner.clipboard.copy(&text);
+        let status_result = result
+            .clone()
+            .map_err(|err| sanitize_error_detail(&err, Some(&text)));
+        *lock(&self.inner.last_copy_last_status) =
+            Some(DeliveryStatusInfo::clipboard_only_copy(&status_result));
+        result
+    }
+
+    /// Most recent text-free delivery outcome (from `Finished` delivery or `CopyLast`).
+    pub fn last_delivery_status(&self) -> Option<DeliveryStatusInfo> {
+        merge_delivery_status(
+            lock(&self.inner.last_copy_last_status).clone(),
+            self.inner.delivery_hooks.last_delivery_status(),
+        )
+    }
+
+    /// Install a text-free delivery notifier on the active delivery hooks (Task 3.5 seam).
+    pub fn set_delivery_notifier(&self, notifier: Arc<dyn DeliveryNotifier>) {
+        self.inner.delivery_hooks.set_delivery_notifier(notifier);
     }
 
     pub fn set_auto_paste(&self, enabled: bool) -> Result<(), String> {
@@ -689,6 +729,7 @@ impl DaemonService {
             clipboard_available: self.inner.clipboard_available,
             shortcut_hooks: self.inner.shortcut_hooks.as_ref(),
             delivery_hooks: self.inner.delivery_hooks.as_ref(),
+            last_delivery: self.last_delivery_status(),
             english_loaded: self.inner.english_loaded.load(Ordering::Relaxed),
             engine_loaded: self.try_runtime().is_some(),
             dbus_running: true,
@@ -715,6 +756,7 @@ impl Drop for ServiceInner {
 fn shutdown_service_inner(inner: &ServiceInner) {
     // Stop global shortcuts first so no new hotkey commands race runtime shutdown.
     inner.shortcut_hooks.shutdown();
+    inner.delivery_hooks.shutdown();
     let (stop, join, handle) = {
         let mut state = lock(&inner.runtime_state);
         state.shutting_down = true;
@@ -810,9 +852,38 @@ impl ShortcutHooks for DefaultShortcutHooks {
     }
 }
 
-struct NoopDeliveryHooks;
-impl DeliveryHooks for NoopDeliveryHooks {
+fn merge_delivery_status(
+    a: Option<DeliveryStatusInfo>,
+    b: Option<DeliveryStatusInfo>,
+) -> Option<DeliveryStatusInfo> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if x.unix_timestamp_ms >= y.unix_timestamp_ms {
+            x
+        } else {
+            y
+        }),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+/// Lightweight `DeliveryHooks` for `standalone_doctor_json` that reports static
+/// session paste capability without spawning workers or touching portals.
+struct StaticPasteHooks {
+    capability: PasteCapability,
+}
+
+impl DeliveryHooks for StaticPasteHooks {
     fn on_finished(&self, _text: &str, _intent: DeliveryIntent) {}
+
+    fn paste_backend_name(&self) -> String {
+        self.capability.backend_name.clone()
+    }
+
+    fn paste_available(&self) -> bool {
+        self.capability.available
+    }
 }
 
 fn probe_audio_server() -> String {
@@ -879,6 +950,7 @@ struct DoctorContext<'a> {
     clipboard_available: bool,
     shortcut_hooks: &'a dyn ShortcutHooks,
     delivery_hooks: &'a dyn DeliveryHooks,
+    last_delivery: Option<DeliveryStatusInfo>,
     english_loaded: bool,
     engine_loaded: bool,
     dbus_running: bool,
@@ -935,6 +1007,24 @@ fn build_doctor_json(ctx: &DoctorContext<'_>) -> String {
                 .to_owned(),
         );
     }
+    if ctx.config.delivery.auto_paste && !paste_usable {
+        warnings.push(
+            "auto_paste is enabled, but auto-paste backend is unavailable in this session; delivery falls back to clipboard for manual Ctrl+V"
+                .to_owned(),
+        );
+    }
+    if let Some(last) = &ctx.last_delivery {
+        match last.outcome {
+            "copied_paste_failed" => warnings.push(
+                "last auto-paste failed; text remains on the clipboard for manual Ctrl+V"
+                    .to_owned(),
+            ),
+            "copy_failed" => warnings.push(
+                "last clipboard copy failed; use explicit Copy/Export in mg-asr TUI".to_owned(),
+            ),
+            _ => {}
+        }
+    }
     for w in ctx.shortcut_hooks.warnings() {
         if !w.trim().is_empty() && !warnings.contains(&w) {
             warnings.push(w);
@@ -953,6 +1043,7 @@ fn build_doctor_json(ctx: &DoctorContext<'_>) -> String {
         "shortcut_bindings": ctx.shortcut_hooks.bindings(),
         "clipboard_backend": clipboard_backend,
         "paste_backend": ctx.delivery_hooks.paste_backend_name(),
+        "last_delivery": ctx.last_delivery,
         "audio_server": audio_server,
         "input_backend": input_backend,
         "model_dir": model_dir.as_ref().map(|p| p.display().to_string()),
@@ -996,13 +1087,16 @@ pub fn standalone_doctor_json(dbus_running: bool) -> String {
         Err(_) => ("unavailable".to_owned(), false),
     };
     let shortcut_hooks = DefaultShortcutHooks;
-    let delivery_hooks = NoopDeliveryHooks;
+    let delivery_hooks = StaticPasteHooks {
+        capability: probe_paste_capability(),
+    };
     build_doctor_json(&DoctorContext {
         config,
         clipboard_backend,
         clipboard_available,
         shortcut_hooks: &shortcut_hooks,
         delivery_hooks: &delivery_hooks,
+        last_delivery: None,
         english_loaded: false,
         engine_loaded: false,
         dbus_running,

@@ -383,6 +383,11 @@ fn idle_settings_keys_update_draft_and_settings_overlay_lists_inputs_and_models(
     assert!(overlay_screen.contains("Built-in Mic"), "{overlay_screen}");
     assert!(overlay_screen.contains("USB Headset"), "{overlay_screen}");
     assert!(overlay_screen.contains("/models"), "{overlay_screen}");
+    assert!(
+        overlay_screen.contains("Auto-paste sends Ctrl+V to the focused window")
+            && overlay_screen.contains("terminal"),
+        "settings overlay must explain Ctrl+V focused-window target: {overlay_screen}"
+    );
 
     // Move down to USB Headset (index 2), wrap around to 0, then wrap back to 2.
     app.handle_key(plain(KeyCode::Down), &client);
