@@ -6,14 +6,15 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use mg_asr_core::{ClipboardSink, DeliveryIntent, Language};
+use mg_asr_core::{ClipboardSink, DeliveryIntent, Language, SessionPhase};
 use mg_asr_desktop::delivery::{
     DeliveryManager, DeliveryManagerHooks, DeliveryNotice, DeliveryNotifier, DeliveryOutcome,
     PasteBackend, PasteError,
 };
 use mg_asr_desktop::notifications::{
     DesktopNotifier, NOTIFICATION_TITLE, NotificationSink, copied, copied_paste_failed,
-    copy_failed, for_delivery_outcome, listening, pasted, stopped, transcription_failed,
+    copy_failed, for_delivery_outcome, for_state_transition, listening, pasted, stopped,
+    transcription_failed,
 };
 use mg_asr_desktop::service::{DaemonOptions, DaemonService, DeliveryHooks};
 
@@ -190,6 +191,127 @@ fn outcome_details_and_sentinels_never_enter_notification_strings() {
             .iter()
             .any(|t| t == TRANSCRIPT_SENTINEL)
     );
+}
+
+#[test]
+fn state_transition_notifications_dedupe_and_scope_to_delivery_sessions() {
+    use DeliveryIntent::{Clipboard, ClipboardAndPaste, None as NoDelivery};
+
+    for delivery in [Clipboard, ClipboardAndPaste] {
+        // Start (Idle -> Listening and Finished/Error restart -> Listening) emits listening once.
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Idle,
+                SessionPhase::Listening,
+                Some(Language::Fa),
+                delivery
+            ),
+            Some(listening(Language::Fa))
+        );
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Finished,
+                SessionPhase::Listening,
+                Some(Language::En),
+                delivery
+            ),
+            Some(listening(Language::En))
+        );
+        // Repeated Listening snapshots never duplicate the start notice.
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Listening,
+                SessionPhase::Listening,
+                Some(Language::Fa),
+                delivery
+            ),
+            None
+        );
+        // Clean stop emits Stopped once on Listening -> Finishing, not again on Finishing snapshots
+        // and not again at Finishing -> Finished (delivery outcome notice covers completion).
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Listening,
+                SessionPhase::Finishing,
+                Some(Language::En),
+                delivery
+            ),
+            Some(stopped())
+        );
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Finishing,
+                SessionPhase::Finishing,
+                Some(Language::En),
+                delivery
+            ),
+            None
+        );
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Finishing,
+                SessionPhase::Finished,
+                Some(Language::En),
+                delivery
+            ),
+            None
+        );
+        // Cancel of active dictation emits Stopped; idle/finished cancels do not.
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Listening,
+                SessionPhase::Idle,
+                Some(Language::En),
+                delivery
+            ),
+            Some(stopped())
+        );
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Finishing,
+                SessionPhase::Idle,
+                Some(Language::En),
+                delivery
+            ),
+            Some(stopped())
+        );
+        assert_eq!(
+            for_state_transition(SessionPhase::Idle, SessionPhase::Idle, None, delivery),
+            None
+        );
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Finished,
+                SessionPhase::Idle,
+                Some(Language::En),
+                delivery
+            ),
+            None
+        );
+        // Error transitions are excluded here (handled by transcription_failed()).
+        assert_eq!(
+            for_state_transition(
+                SessionPhase::Listening,
+                SessionPhase::Error,
+                Some(Language::En),
+                delivery
+            ),
+            None
+        );
+    }
+
+    // TUI sessions (DeliveryIntent::None) never emit state notifications.
+    for (prev, next) in [
+        (SessionPhase::Idle, SessionPhase::Listening),
+        (SessionPhase::Listening, SessionPhase::Finishing),
+        (SessionPhase::Listening, SessionPhase::Idle),
+        (SessionPhase::Finishing, SessionPhase::Idle),
+    ] {
+        assert_eq!(
+            for_state_transition(prev, next, Some(Language::Fa), NoDelivery),
+            None
+        );
+    }
 }
 
 #[test]
@@ -531,12 +653,13 @@ fn run_dbus_notification_child() {
         ..DaemonOptions::default()
     });
 
-    // 1. Full daemon session -> Finished -> default delivery hooks -> clipboard + notification.
+    // 1. Full daemon session -> Listening state notice + clean-stop Stopped notice +
+    // Finished delivery outcome -> clipboard copy + copy notification (each exactly once).
     service.toggle("en").expect("toggle start");
     service.toggle("en").expect("toggle stop");
 
     let deadline = Instant::now() + Duration::from_secs(8);
-    while (lock(&clipboard.copied).is_empty() || lock(&received).is_empty())
+    while (lock(&clipboard.copied).is_empty() || lock(&received).len() < 3)
         && Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(25));
@@ -548,41 +671,69 @@ fn run_dbus_notification_child() {
             .any(|t| t.contains(TRANSCRIPT_SENTINEL)),
         "default delivery hooks must copy finished text to clipboard"
     );
-    assert!(
-        lock(&received)
-            .iter()
-            .any(|(_, body)| body == "Copied — press Ctrl+V to paste"),
-        "delivery must emit fixed copy notification, got {:?}",
-        lock(&received).len()
-    );
 
-    // 2. Daemon error state transition -> fixed failure notification (no error/sentinel text).
+    // 2. Cancel after Finished emits no Stopped notice; next toggle fails capture ->
+    // Transcription failed state notification (no error/sentinel text).
     service.cancel().expect("cancel after finish");
     capture_fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = service.toggle("en"); // returns Err; never print it to stderr
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !lock(&received)
-        .iter()
-        .any(|(_, body)| body == "Transcription failed")
-        && Instant::now() < deadline
-    {
+    while lock(&received).len() < 4 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(25));
     }
 
+    {
+        let got = lock(&received);
+        let bodies: Vec<&str> = got.iter().map(|(_, b)| b.as_str()).collect();
+        assert_eq!(
+            bodies,
+            vec![
+                "Listening (English)",
+                "Stopped",
+                "Copied — press Ctrl+V to paste",
+                "Transcription failed",
+            ],
+            "expected exact ordered transition/delivery notices with no duplicates"
+        );
+        for (summary, body) in got.iter() {
+            assert_eq!(summary, NOTIFICATION_TITLE);
+            assert!(!body.contains(TRANSCRIPT_SENTINEL) && !summary.contains(TRANSCRIPT_SENTINEL));
+            assert!(!body.contains("fake mic missing"));
+        }
+    }
+
+    // 3. TUI-style session (DeliveryIntent::None) emits NO Listening/Stopped/delivery
+    // notices and does not auto-copy to clipboard (TUI owns explicit Copy).
+    capture_fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let tui_req = serde_json::json!({
+        "language": "fa",
+        "input": {"microphone": {"device": null}},
+        "delivery": "none"
+    })
+    .to_string();
+    service.start(&tui_req).expect("TUI None-delivery start");
+    service.stop().expect("TUI None-delivery stop");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while service.get_snapshot().phase != SessionPhase::Finished && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(service.get_snapshot().phase, SessionPhase::Finished);
+    std::thread::sleep(Duration::from_millis(400)); // allow bridge/delivery threads to run
+    assert_eq!(
+        lock(&received).len(),
+        4,
+        "DeliveryIntent::None TUI session must not emit state or delivery notifications: {:?}",
+        lock(&received)
+    );
+    assert_eq!(
+        lock(&clipboard.copied).len(),
+        1,
+        "DeliveryIntent::None must not auto-copy to clipboard"
+    );
+
+    service.cancel().expect("cancel after TUI session");
     service.shutdown();
     drop(service);
     drop(conn);
-
-    let got = lock(&received).clone();
-    let bodies: Vec<&str> = got.iter().map(|(_, b)| b.as_str()).collect();
-    assert!(
-        bodies.contains(&"Transcription failed"),
-        "expected Transcription failed state notification, got {bodies:?}"
-    );
-    for (summary, body) in &got {
-        assert_eq!(summary, NOTIFICATION_TITLE);
-        assert!(!body.contains(TRANSCRIPT_SENTINEL) && !summary.contains(TRANSCRIPT_SENTINEL));
-        assert!(!body.contains("fake mic missing"));
-    }
 }

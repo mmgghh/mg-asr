@@ -26,8 +26,11 @@ use crate::dbus::{
     MgAsr1Proxy, MgAsr1ProxyBlocking, OBJECT_PATH, SERVICE_NAME, method_error_message,
 };
 
-/// Method timeout long enough for daemon `COMMAND_ACK_TIMEOUT` (10s) replies to arrive first.
-const METHOD_TIMEOUT: Duration = Duration::from_secs(12);
+/// Operational method timeout (12 s) for all `DbusClient` connections created via
+/// `connect()`/`connect_address()` (and the production CLI/TUI path). It exceeds
+/// the session runtime's internal command-acknowledgement timeout (10 s, private
+/// to `mg-asr-session`) so server replies arrive before client `NoReply` timeouts.
+pub const OPERATIONAL_METHOD_TIMEOUT: Duration = Duration::from_secs(12);
 /// Short timeout used for `subscribe` background setup steps.
 const SIGNAL_SETUP_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -102,7 +105,7 @@ impl DbusClient {
         bus_address: Option<String>,
     ) -> Result<Self, ClientError> {
         let conn = builder
-            .method_timeout(METHOD_TIMEOUT)
+            .method_timeout(OPERATIONAL_METHOD_TIMEOUT)
             .build()
             .map_err(|err| {
                 ClientError::Unavailable(format!(
@@ -113,8 +116,10 @@ impl DbusClient {
         Ok(Self::from_connection_with_address(conn, bus_address))
     }
 
-    /// Wrap an already-established blocking zbus connection (session bus used for
-    /// `subscribe` listener connections unless `bus_address` is also provided).
+    /// Wrap an already-established blocking zbus connection, keeping that
+    /// connection's method timeout (session bus used for `subscribe` listener
+    /// connections unless `bus_address` is also provided). Prefer `connect()` or
+    /// `connect_address()` for the standard 12 s operational timeout.
     pub fn from_connection(conn: zbus::blocking::Connection) -> Self {
         Self::from_connection_with_address(conn, None)
     }
@@ -233,7 +238,7 @@ async fn connect_async(bus_address: Option<&str>) -> Result<zbus::Connection, St
         Some(addr) => zbus::connection::Builder::address(addr).map_err(|err| err.to_string())?,
         None => zbus::connection::Builder::session().map_err(|err| err.to_string())?,
     };
-    let future = builder.method_timeout(METHOD_TIMEOUT).build();
+    let future = builder.method_timeout(OPERATIONAL_METHOD_TIMEOUT).build();
     tokio::time::timeout(SIGNAL_SETUP_TIMEOUT, future)
         .await
         .map_err(|_| "timed out connecting to session D-Bus".to_owned())?

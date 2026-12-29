@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, bounded, select_biased};
-use mg_asr_core::Language;
+use mg_asr_core::{DeliveryIntent, Language, SessionPhase};
 use zbus::zvariant::OwnedValue;
 
 use crate::delivery::{DeliveryNotice, DeliveryNotifier, DeliveryOutcome};
@@ -89,6 +89,36 @@ pub fn for_delivery_outcome(outcome: &DeliveryOutcome) -> DeliveryNotice {
         DeliveryOutcome::CopiedAndPasted => pasted(),
         DeliveryOutcome::CopiedPasteFailed(_) => copied_paste_failed(),
         DeliveryOutcome::CopyFailed(_) => copy_failed(),
+    }
+}
+
+/// Fixed state notification for a daemon phase transition, or `None` when no
+/// state notice should be shown.
+///
+/// - Scoped to delivery-enabled (shortcut/CLI-driven) sessions: TUI sessions pass
+///   `DeliveryIntent::None` and already display live state on screen, so they get
+///   no `Listening`/`Stopped` desktop notifications (no TUI spam).
+/// - `listening(...)` fires only on entry into `Listening` (`prev != next` guard),
+///   never on repeated `Listening` snapshots.
+/// - `stopped()` fires on clean stop (`Listening -> Finishing`) or cancel of an
+///   active dictation (`Listening -> Idle` or `Finishing -> Idle`). It never fires
+///   on `Finishing -> Finished` (delivery outcome notice covers completion) or on
+///   `Error` transitions (handled by `transcription_failed()`).
+pub fn for_state_transition(
+    prev: SessionPhase,
+    next: SessionPhase,
+    language: Option<Language>,
+    delivery: DeliveryIntent,
+) -> Option<DeliveryNotice> {
+    if prev == next || delivery == DeliveryIntent::None {
+        return None;
+    }
+    match (prev, next) {
+        (_, SessionPhase::Listening) => Some(listening(language.unwrap_or(Language::En))),
+        (SessionPhase::Listening, SessionPhase::Finishing)
+        | (SessionPhase::Listening, SessionPhase::Idle)
+        | (SessionPhase::Finishing, SessionPhase::Idle) => Some(stopped()),
+        _ => None,
     }
 }
 

@@ -198,6 +198,7 @@ struct ServiceInner {
     input_lister: InputLister,
     delivery_hooks: Arc<dyn DeliveryHooks>,
     last_copy_last_status: Mutex<Option<DeliveryStatusInfo>>,
+    session_delivery_intent: Arc<Mutex<DeliveryIntent>>,
     notifier: Arc<dyn DeliveryNotifier>,
     shortcut_hooks: Arc<dyn ShortcutHooks>,
     english_loaded: Arc<AtomicBool>,
@@ -422,6 +423,7 @@ impl DaemonService {
                     .unwrap_or_else(|| Arc::new(|| list_inputs().map_err(|err| err.to_string()))),
                 delivery_hooks,
                 last_copy_last_status: Mutex::new(None),
+                session_delivery_intent: Arc::new(Mutex::new(DeliveryIntent::None)),
                 notifier,
                 shortcut_hooks: options
                     .shortcut_hooks
@@ -476,6 +478,7 @@ impl DaemonService {
                     Arc::clone(&self.inner.last_snapshot),
                     Arc::clone(&self.inner.delivery_hooks),
                     Arc::clone(&self.inner.notifier),
+                    Arc::clone(&self.inner.session_delivery_intent),
                 );
                 state.bridge_stop = Some(stop_tx);
                 state.bridge_join = Some(join);
@@ -539,6 +542,7 @@ impl DaemonService {
         next_cfg.general.language = request.language;
         apply_input_to_config(&mut next_cfg, &request.input);
         self.persist_config(next_cfg)?;
+        *lock(&self.inner.session_delivery_intent) = request.delivery;
 
         runtime
             .command(RuntimeCommand::Start(request))
@@ -620,6 +624,7 @@ impl DaemonService {
             },
         };
         self.persist_config(next_cfg)?;
+        *lock(&self.inner.session_delivery_intent) = request.delivery;
         runtime
             .command(RuntimeCommand::Start(request))
             .map_err(|err| err.to_string())
@@ -783,12 +788,15 @@ fn spawn_event_bridge(
     last_snapshot: Arc<Mutex<SessionSnapshot>>,
     delivery_hooks: Arc<dyn DeliveryHooks>,
     notifier: Arc<dyn DeliveryNotifier>,
+    delivery_intent: Arc<Mutex<DeliveryIntent>>,
 ) -> (Sender<()>, JoinHandle<()>) {
     let events = runtime.events().clone();
+    let initial_phase = runtime.snapshot().phase;
     let (stop_tx, stop_rx) = bounded::<()>(1);
     let join = std::thread::Builder::new()
         .name("mg-asr-event-bridge".to_owned())
         .spawn(move || {
+            let mut last_phase = initial_phase;
             loop {
                 select! {
                     recv(stop_rx) -> _ => break,
@@ -796,7 +804,19 @@ fn spawn_event_bridge(
                         let Ok(event) = msg else { break };
                         match &event {
                             RuntimeEvent::Snapshot(snapshot) => {
+                                let prev_phase = last_phase;
+                                last_phase = snapshot.phase;
                                 *lock(&last_snapshot) = snapshot.clone();
+                                let intent = *lock(&delivery_intent);
+                                if let Some(notice) = crate::notifications::for_state_transition(
+                                    prev_phase,
+                                    snapshot.phase,
+                                    snapshot.language,
+                                    intent,
+                                ) {
+                                    // `notifier` is a `DesktopNotifier` (`try_send` is non-blocking).
+                                    notifier.notify_delivery(&notice);
+                                }
                             }
                             RuntimeEvent::Finished { text, delivery } => {
                                 let text = text.clone();

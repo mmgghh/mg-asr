@@ -24,15 +24,47 @@ const ENSURE_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const EXISTING_OWNER_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Connect to a running `mg-asr` daemon on the session bus (no auto-launch).
-pub fn try_connect_running_client(method_timeout: Duration) -> Result<DbusClient, String> {
-    let builder = zbus::blocking::connection::Builder::session().map_err(|err| {
+///
+/// Readiness is probed on a short-timeout connection (`probe_timeout`, so a hung
+/// or non-owning bus answers quickly during polling), and once `GetSnapshot`
+/// succeeds we build the production `DbusClient` via `DbusClient::connect()` with
+/// `OPERATIONAL_METHOD_TIMEOUT` (12 s). This ensures slow first `toggle`/`stop`
+/// commands never inherit the 0.8–1.5 s probe timeout.
+pub fn try_connect_running_client(probe_timeout: Duration) -> Result<DbusClient, String> {
+    try_connect_running_client_at(None, probe_timeout)
+}
+
+fn try_connect_running_client_at(
+    bus_address: Option<&str>,
+    probe_timeout: Duration,
+) -> Result<DbusClient, String> {
+    probe_ready_connection(bus_address, probe_timeout)?;
+
+    // Readiness confirmed: build the operational DbusClient whose connection uses
+    // the full 12 s operational method timeout (never the short probe timeout).
+    let client = match bus_address {
+        Some(addr) => DbusClient::connect_address(addr),
+        None => DbusClient::connect(),
+    };
+    client.map_err(|err| err.to_string())
+}
+
+fn probe_ready_connection(
+    bus_address: Option<&str>,
+    probe_timeout: Duration,
+) -> Result<(), String> {
+    let builder = match bus_address {
+        Some(addr) => zbus::blocking::connection::Builder::address(addr),
+        None => zbus::blocking::connection::Builder::session(),
+    }
+    .map_err(|err| {
         format!(
             "invalid session D-Bus address: {}",
             clean_message(&err.to_string())
         )
     })?;
     let conn = builder
-        .method_timeout(method_timeout)
+        .method_timeout(probe_timeout)
         .build()
         .map_err(|err| {
             format!(
@@ -40,11 +72,21 @@ pub fn try_connect_running_client(method_timeout: Duration) -> Result<DbusClient
                 clean_message(&err.to_string())
             )
         })?;
-    let client = DbusClient::from_connection(conn);
-    client
-        .snapshot()
-        .map_err(|err| format!("mg-asr daemon is not serving GetSnapshot: {err}"))?;
-    Ok(client)
+    let proxy = zbus::blocking::Proxy::new(&conn, SERVICE_NAME, OBJECT_PATH, INTERFACE_NAME)
+        .map_err(|err| {
+            format!(
+                "failed to create daemon proxy: {}",
+                clean_message(&err.to_string())
+            )
+        })?;
+    let json: String = proxy
+        .call("GetSnapshot", &())
+        .map_err(|_| "mg-asr daemon is not answering GetSnapshot on the session bus".to_owned())?;
+    serde_json::from_str::<SessionSnapshot>(&json)
+        .map_err(|_| "mg-asr daemon returned malformed GetSnapshot JSON".to_owned())?;
+    drop(proxy);
+    drop(conn);
+    Ok(())
 }
 
 /// Connect to `org.mgasr.MgAsr`, launching `mg-asr daemon --ensure` detached and
@@ -392,5 +434,78 @@ mod tests {
         assert!(text.contains("phase: finished"));
         assert!(text.contains("language: fa"));
         assert!(!text.contains("SECRET"));
+    }
+
+    struct StubService;
+
+    #[zbus::interface(name = "org.mgasr.MgAsr1", spawn = false)]
+    impl StubService {
+        fn get_snapshot(&self) -> String {
+            "{\"phase\":\"idle\"}".to_owned()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn try_connect_running_client_returns_operational_timeout_not_probe_timeout() {
+        use mg_asr_desktop::client::OPERATIONAL_METHOD_TIMEOUT;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        let mut bus = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn private dbus-daemon");
+        let stdout = bus.stdout.take().expect("dbus stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read bus address");
+        let addr = line.trim().to_owned();
+        assert!(addr.starts_with("unix:"), "unexpected bus address: {line}");
+
+        // Bus alive, no daemon yet: short probe timeout fails fast with Err.
+        let start = Instant::now();
+        let err = try_connect_running_client_at(Some(&addr), Duration::from_millis(400))
+            .expect_err("bare bus has no service");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "probe must be short: {err}"
+        );
+
+        // Serve minimal GetSnapshot on org.mgasr.MgAsr over this private bus.
+        let server_conn = zbus::blocking::connection::Builder::address(addr.as_str())
+            .expect("server builder")
+            .serve_at(OBJECT_PATH, StubService)
+            .expect("serve stub")
+            .build()
+            .expect("build stub connection");
+        server_conn
+            .request_name(SERVICE_NAME)
+            .expect("own service name");
+
+        let probe = Duration::from_millis(800);
+        let client = try_connect_running_client_at(Some(&addr), probe)
+            .expect("connect to serving stub daemon");
+        assert_eq!(
+            client.connection().method_timeout(),
+            Some(OPERATIONAL_METHOD_TIMEOUT),
+            "production operational client must keep 12 s timeout, not {} ms probe timeout",
+            probe.as_millis()
+        );
+        assert_eq!(
+            client
+                .snapshot()
+                .expect("snapshot over operational client")
+                .phase,
+            SessionPhase::Idle
+        );
+
+        drop(client);
+        let _ = server_conn.close();
+        let _ = bus.kill();
+        let _ = bus.wait();
     }
 }
