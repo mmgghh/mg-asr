@@ -1251,6 +1251,11 @@ dependencies = [
 [[package]]
 name = "mg-asr-audio"
 version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "mg-asr-core",
+ "serde_json",
+]
 
 [[package]]
 name = "mg-asr-bench"

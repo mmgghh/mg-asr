@@ -94,6 +94,10 @@ fn format_audio_error(err: &AudioError) -> String {
         AudioError::Decode(_) => {
             "audio PCM decode failed (malformed decoder output)".to_owned()
         }
+        AudioError::Unavailable(message) => format!("audio input unavailable: {message}"),
+        AudioError::NotImplemented(message) => {
+            format!("audio input mode not implemented: {message}")
+        }
     }
 }
 

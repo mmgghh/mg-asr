@@ -5,12 +5,16 @@ use std::fmt;
 pub enum AudioError {
     /// The input path could not be opened for reading.
     Open(String),
-    /// The ffmpeg child process or its stderr drain thread could not be spawned.
+    /// The child capture/decoder process or its helper thread could not be spawned.
     Spawn(String),
     /// ffmpeg exited unsuccessfully or its output pipe failed while decoding.
     Ffmpeg(String),
     /// The decoded PCM stream was malformed (e.g. non-finite or partial sample).
     Decode(String),
+    /// A required helper binary (`pactl`, `pw-record`, `parecord`) or audio server is unavailable.
+    Unavailable(String),
+    /// The requested capture mode is not implemented in this phase.
+    NotImplemented(String),
 }
 
 impl fmt::Display for AudioError {
@@ -20,6 +24,8 @@ impl fmt::Display for AudioError {
             Self::Spawn(message) => write!(f, "failed to spawn ffmpeg: {message}"),
             Self::Ffmpeg(message) => write!(f, "ffmpeg decoding failed: {message}"),
             Self::Decode(message) => write!(f, "audio PCM decode error: {message}"),
+            Self::Unavailable(message) => write!(f, "audio input unavailable: {message}"),
+            Self::NotImplemented(message) => write!(f, "audio input not implemented: {message}"),
         }
     }
 }
