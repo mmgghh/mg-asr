@@ -1271,6 +1271,7 @@ dependencies = [
 name = "mg-asr-core"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "serde",
 ]
 
@@ -1317,6 +1318,14 @@ dependencies = [
 [[package]]
 name = "mg-asr-session"
 version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "mg-asr-audio",
+ "mg-asr-core",
+ "mg-asr-engine",
+ "mg-asr-post",
+ "serde_json",
+]
 
 [[package]]
 name = "mg-asr-tui"

@@ -8,3 +8,4 @@ description = "Shared contracts for mg-asr (language, transcript reducer, settin
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
+crossbeam-channel.workspace = true
