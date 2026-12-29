@@ -22,6 +22,24 @@ pub enum Commands {
     File(FileArgs),
     /// Open the interactive TUI dashboard.
     Tui(TuiArgs),
+    /// Run the resident D-Bus daemon (never opens a window or TUI).
+    Daemon(DaemonArgs),
+    /// Print desktop/audio/model capability diagnostics as JSON.
+    Doctor(DoctorArgs),
+}
+
+#[derive(Debug, Args, Default)]
+pub struct DaemonArgs {
+    /// Autostart/background mode hint (daemon never displays UI either way).
+    #[arg(long)]
+    pub hidden: bool,
+}
+
+#[derive(Debug, Args, Default)]
+pub struct DoctorArgs {
+    /// Emit JSON (accepted for forward compatibility; output is JSON by default).
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]

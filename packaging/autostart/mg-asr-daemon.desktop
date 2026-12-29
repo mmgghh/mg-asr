@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=mg-asr daemon
+Exec=/usr/bin/mg-asr daemon --hidden
+OnlyShowIn=GNOME;KDE;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -17,6 +17,7 @@ mg-asr-tui.workspace = true
 clap.workspace = true
 crossbeam-channel.workspace = true
 serde_json.workspace = true
+zbus.workspace = true
 
 [dev-dependencies]
 assert_cmd = "2"

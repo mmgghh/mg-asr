@@ -1,0 +1,12 @@
+[Unit]
+Description=mg-asr resident speech recognition daemon
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/mg-asr daemon --hidden
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

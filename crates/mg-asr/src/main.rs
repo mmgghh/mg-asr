@@ -1,4 +1,5 @@
 mod cli;
+mod daemon_cmd;
 mod export;
 mod file_cmd;
 mod tui_cmd;
@@ -32,6 +33,8 @@ fn run_command(command: Option<Commands>) -> Result<(), String> {
         None => tui_cmd::run(&cli::TuiArgs::default()),
         Some(Commands::File(args)) => file_cmd::run(&args),
         Some(Commands::Tui(args)) => tui_cmd::run(&args),
+        Some(Commands::Daemon(args)) => daemon_cmd::run_daemon_cmd(&args),
+        Some(Commands::Doctor(args)) => daemon_cmd::run_doctor_cmd(&args),
     }
 }
 

@@ -1407,6 +1407,7 @@ dependencies = [
  "mg-asr-tui",
  "serde_json",
  "tempfile",
+ "zbus",
 ]
 
 [[package]]
@@ -1444,10 +1445,17 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "clap",
+ "crossbeam-channel",
  "futures-util",
+ "mg-asr-audio",
  "mg-asr-core",
+ "mg-asr-engine",
+ "mg-asr-post",
+ "mg-asr-session",
  "serde",
  "serde_json",
+ "signal-hook",
+ "tempfile",
  "tokio",
  "zbus",
 ]

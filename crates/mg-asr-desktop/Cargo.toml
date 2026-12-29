@@ -8,10 +8,19 @@ description = "Desktop integration: clipboard, shortcuts, auto-paste, notificati
 
 [dependencies]
 mg-asr-core.workspace = true
+mg-asr-engine.workspace = true
+mg-asr-session.workspace = true
+mg-asr-post.workspace = true
+mg-asr-audio.workspace = true
 ashpd.workspace = true
 zbus.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
+crossbeam-channel.workspace = true
+signal-hook.workspace = true
 futures-util = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

@@ -65,3 +65,4 @@ unicode_categories = "0.1.1"
 
 # POSIX C types/functions (already in dependency graph via tokio/zbus/ashpd)
 libc = "0.2"
+signal-hook = "0.3"
