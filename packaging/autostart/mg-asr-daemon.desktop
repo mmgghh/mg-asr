@@ -2,6 +2,7 @@
 Type=Application
 Name=mg-asr daemon
 Exec=/usr/bin/mg-asr daemon --hidden
+TryExec=/usr/bin/mg-asr
 OnlyShowIn=GNOME;KDE;
 NoDisplay=true
 X-GNOME-Autostart-enabled=true

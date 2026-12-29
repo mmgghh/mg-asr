@@ -1,0 +1,6 @@
+# Model binaries are fetched and SHA-256-verified by tools/fetch-models.sh;
+# never commit them.
+*.tzf
+*.tzf.gz
+*.onnx
+*.onnx.gz

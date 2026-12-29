@@ -1,0 +1,39 @@
+Source: mg-asr
+Section: sound
+Priority: optional
+Maintainer: Mohammad <mmggwwoorrkk@gmail.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Homepage: https://github.com/mmgghh/mg-asr
+Rules-Requires-Root: no
+Vcs-Git: https://github.com/mmgghh/mg-asr.git
+Vcs-Browser: https://github.com/mmgghh/mg-asr
+
+Package: mg-asr
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, ffmpeg
+Recommends: pipewire-bin | pulseaudio-utils, wl-clipboard, xclip, xdotool, xdg-desktop-portal
+Description: desktop speech recognition for English and Persian
+ mg-asr is a CPU-first desktop speech-recognition app built on TinyASR.
+ It supports English and Persian transcription from audio files,
+ microphones, and PipeWire/PulseAudio system-audio monitors, with a
+ resident per-user D-Bus daemon, a light TUI, CLI controls, global
+ shortcuts, clipboard delivery, and opt-in auto-paste.
+ .
+ The package includes the TinyASR recognizer and Silero VAD models and
+ the English punctuation pack. Recommended desktop and audio helper
+ tools are optional; mg-asr works with reduced capabilities when they
+ are absent and mg-asr doctor reports which capabilities are missing.
+
+Package: mg-asr-models-fa-punctuation
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, mg-asr (= ${binary:Version})
+Description: optional Persian punctuation model pack for mg-asr
+ Optional insert-only Persian punctuation model pack and its isolated
+ out-of-process ONNX worker for mg-asr. The feature is opt-in, runs
+ asynchronously on finalized Persian segments, and retains deterministic
+ normalized text if the worker fails or times out.
+ .
+ This package requires roughly 0.6-0.75 GiB of additional separate-process
+ memory when the worker is active and is not needed for English or for
+ basic Persian transcription without neural punctuation.

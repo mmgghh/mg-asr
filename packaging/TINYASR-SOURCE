@@ -1,0 +1,29 @@
+TinyASR corresponding source and license notice
+================================================
+
+mg-asr is licensed under GPL-3.0-or-later. It links the TinyASR library and
+ships TinyASR model files, both under GPL-3.0-or-later.
+
+1. TinyASR library
+   - Source: https://github.com/dkaraush/tinyasr
+   - Pinned upstream commit: 39021c5372df3d311c9968583c60331e03ab097b
+   - License: GPL-3.0-or-later
+
+2. TinyASR model files (en-fa.tzf and silero_vad.onnx)
+   - Models: https://huggingface.co/TelegramMessenger/TinyASR
+   - Pinned snapshot: 0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
+   - en-fa.tzf: TinyASR model, GPL-3.0-or-later
+   - silero_vad.onnx: Silero VAD, MIT License
+     (https://github.com/snakers4/silero-vad)
+   - TinyASR models were trained primarily on YODAS v3
+     (https://huggingface.co/datasets/espnet/yodas3, CC BY 3.0); see NOTICE for
+     attribution.
+
+3. mg-asr
+   - Source: https://github.com/mmgghh/mg-asr
+   - License: GPL-3.0-or-later
+
+The full GPL-3.0 license text is installed as LICENSE in this directory and
+is also available at /usr/share/common-licenses/GPL-3. Corresponding source
+for the GPL-licensed components is available from the repositories above and
+from the mg-asr source package used to build this binary.

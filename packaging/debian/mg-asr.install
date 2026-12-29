@@ -1,0 +1,12 @@
+usr/bin/mg-asr
+usr/share/applications/org.mgasr.MgAsr.desktop
+etc/xdg/autostart/mg-asr-daemon.desktop
+usr/lib/systemd/user/mg-asr.service
+usr/share/mg-asr/models/en-fa.tzf
+usr/share/mg-asr/models/silero_vad.onnx
+usr/share/mg-asr/models/en-punctuation/model.int8.onnx
+usr/share/mg-asr/models/en-punctuation/bpe.vocab
+usr/share/mg-asr/models/en-punctuation/manifest.toml
+usr/share/doc/mg-asr/LICENSE
+usr/share/doc/mg-asr/NOTICE
+usr/share/doc/mg-asr/TINYASR-SOURCE

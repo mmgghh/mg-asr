@@ -1,0 +1,9 @@
+usr/bin/mg-asr-fa-punct
+usr/share/mg-asr/models/fa-punctuation/model.onnx
+usr/share/mg-asr/models/fa-punctuation/tokenizer.json
+usr/share/mg-asr/models/fa-punctuation/labels.json
+usr/share/mg-asr/models/fa-punctuation/manifest.toml
+usr/share/mg-asr/models/fa-punctuation/config.json
+usr/share/doc/mg-asr-models-fa-punctuation/LICENSE
+usr/share/doc/mg-asr-models-fa-punctuation/NOTICE
+usr/share/doc/mg-asr-models-fa-punctuation/TINYASR-SOURCE

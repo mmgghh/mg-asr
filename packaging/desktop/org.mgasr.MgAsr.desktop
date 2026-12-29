@@ -5,6 +5,7 @@ Name=mg-asr
 GenericName=Speech Recognition
 Comment=Desktop speech recognition for English and Persian
 Exec=/usr/bin/mg-asr tui
+TryExec=/usr/bin/mg-asr
 Terminal=true
 StartupWMClass=mg-asr
 StartupNotify=false

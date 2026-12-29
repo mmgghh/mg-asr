@@ -1,0 +1,10 @@
+mg-asr (0.1.0-1) unstable; urgency=medium
+
+  * Initial native Debian packaging.
+  * Ship mg-asr binary, desktop entry, XDG autostart entry, systemd user
+    unit, TinyASR/Silero VAD models, English punctuation pack, and
+    license/source notices.
+  * Ship optional mg-asr-models-fa-punctuation package with the Persian
+    punctuation pack and mg-asr-fa-punct worker binary.
+
+ -- Mohammad <mmggwwoorrkk@gmail.com>  Tue, 29 Dec 2026 18:30:00 +0330

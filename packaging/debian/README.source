@@ -1,0 +1,56 @@
+mg-asr Debian packaging notes
+=============================
+
+This repository keeps the Debian packaging under packaging/debian/ rather than
+at the repository root. tools/verify-deb.sh stages a temporary debian/ copy at
+the source root, runs dpkg-buildpackage -us -uc -b, collects the resulting
+.deb files under target/deb/, and removes the temporary packaging copy and
+build outputs so the committed tree stays clean.
+
+Rust toolchain
+--------------
+cargo and rustc must be at least 1.89. Pinned TinyASR commit
+39021c5372df3d311c9968583c60331e03ab097b uses x86 AVX-512 intrinsics and
+target features stabilized in Rust 1.89, while Debian 13's packaged rustc is
+1.85. rust-toolchain.toml pins 1.89.0 via rustup; the build uses cargo/rustc
+from PATH (tools/verify-deb.sh prepends $HOME/.cargo/bin). The control file
+therefore does not declare Debian's incompatible cargo/rustc packages as
+Build-Depends; debian/rules checks the toolchain version and fails clearly if
+it is missing or too old.
+
+Offline Cargo build and vendoring
+---------------------------------
+debian/rules runs:
+
+    cargo build --release --locked --offline --bin mg-asr --bin mg-asr-fa-punct
+
+Cargo must resolve every crate and the pinned TinyASR git dependency without
+network access. This git checkout intentionally does not commit vendored
+crates (the dependency graph is large and includes the pinned upstream Git
+source). To build on a machine without a warm Cargo cache:
+
+1. Prepare a Debian source tarball containing all upstream sources and a
+   vendored Cargo tree (for example `cargo vendor vendor/`) together with a
+   Cargo source-replacement configuration for the vendored directory (and a
+   local checkout/vendor of the pinned TinyASR revision).
+2. In an existing build environment, provide a pre-populated CARGO_HOME
+   (crates.io cache and the pinned TinyASR checkout bootstrapped by
+   tools/ci-bootstrap-tinyasr.sh), or point Cargo at equivalent local sources.
+
+The current repository layout is a Git working tree, not a fully vendored
+Debian source tarball; the packaging does not pretend that the offline build
+works without either that cache or a completed vendoring step.
+
+Model assets
+------------
+Model binaries are not committed to git. Run tools/fetch-models.sh once before
+preparing a release; it downloads the English and optional Persian punctuation
+models and the TinyASR/Silero VAD models from pinned URLs and verifies the
+SHA-256 values recorded in models/*/manifest.toml. debian/rules stages
+models/tinyasr/ when present, or accepts MG_ASR_TINYASR_MODEL_DIR or the
+standard /usr/local/share/tinyasr/models fallback prepared by the local
+verification environment. The runtime never contacts the network.
+
+The optional Persian package installs the mg-asr-fa-punct worker at
+/usr/bin/mg-asr-fa-punct beside /usr/bin/mg-asr, where the runtime worker
+lookup resolves it. No maintainer scripts enable services or prompt users.

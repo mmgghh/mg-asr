@@ -1,0 +1,49 @@
+# TinyASR English/Persian recognizer and Silero VAD model assets.
+#
+# These files are fetched only while preparing a release package. The runtime
+# never downloads models. The binaries are never committed to git; they are
+# downloaded, decompressed, and SHA-256 verified by tools/fetch-models.sh.
+#
+# Source snapshot is pinned to the Hugging Face repository revision below;
+# upstream hosts gzip-compressed blobs. Both the compressed blob and the
+# decompressed runtime file hashes are recorded here.
+
+[package]
+name = "tinyasr-en-fa"
+language = "en,fa"
+role = "TinyASR int4 recognizer and Silero VAD"
+license = "GPL-3.0-or-later"
+license-note = """
+TinyASR code and model files are GPL-3.0-or-later
+(https://github.com/dkaraush/tinyasr, commit
+39021c5372df3d311c9968583c60331e03ab097b). Silero VAD is MIT
+(https://github.com/snakers4/silero-vad). The models were trained primarily on
+YODAS v3 (CC BY 3.0); see NOTICE.
+"""
+
+[source]
+kind = "huggingface-snapshot"
+url = "https://huggingface.co/TelegramMessenger/TinyASR"
+commit = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
+
+[[files]]
+name = "en-fa.tzf"
+url = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/en-fa.tzf.gz"
+compression = "gzip"
+download-sha256 = "026ec5da9f9eede7619f2c18e1fe2766a389dd6368f998572d2edc7cb9e36411"
+download-bytes = 30111631
+sha256 = "35464d05b0f542c898a1194fb7d5abcb99f2743760abcf4dc48934e08a0583c8"
+bytes = 34619127
+required = true
+note = "Uncompressed TZF3 TinyASR recognizer for English and Persian."
+
+[[files]]
+name = "silero_vad.onnx"
+url = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/silero_vad.onnx.gz"
+compression = "gzip"
+download-sha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+download-bytes = 1936861
+sha256 = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+bytes = 2204103
+required = true
+note = "Silero VAD v5/v6 ONNX (MIT)."
