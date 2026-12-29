@@ -502,11 +502,21 @@ cat > "${MG_ASR_PRIVACY_CLIPBOARD:?}"
     }
 
     fn spawn_daemon(&self, tag: &str, debug_transcripts: bool) -> DaemonChild {
+        self.spawn_daemon_with_mode(tag, debug_transcripts, "sentinel")
+    }
+
+    fn spawn_daemon_with_mode(
+        &self,
+        tag: &str,
+        debug_transcripts: bool,
+        mode: &str,
+    ) -> DaemonChild {
         let out_path = self.root.join(format!("{tag}.stdout"));
         let err_path = self.root.join(format!("{tag}.stderr"));
         let out_file = File::create(&out_path).expect("create stdout log file");
         let err_file = File::create(&err_path).expect("create stderr log file");
         let mut cmd = self.base_command();
+        cmd.env("FAKE_LISTEN_CORE_MODE", mode);
         if debug_transcripts {
             cmd.arg("--debug-transcripts");
         }
@@ -781,6 +791,127 @@ fn daemon_keeps_transcript_out_of_logs_notifications_config_and_state() {
     let raw = String::from_utf8_lossy(&doctor_cli.stdout);
     assert_doctor_redacted(&raw);
     let _: Value = serde_json::from_str(&raw).expect("standalone doctor JSON");
+}
+
+#[test]
+fn child_backend_stderr_sentinel_failure_never_leaks_to_cli_snapshot_dbus_or_notifications() {
+    // File CLI: fake child prints transcript sentinel to stdout/stderr and exits 7.
+    let file_fx = FileFixture::new();
+    let assert = file_fx
+        .command()
+        .env("FAKE_LISTEN_CORE_MODE", "fail")
+        .arg("file")
+        .arg(&file_fx.wav)
+        .args(["--lang", "en", "--format", "json"])
+        .assert()
+        .code(1);
+    let output = assert.get_output();
+    assert!(output.stdout.is_empty(), "failed file mode must not export");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains(SENTINEL),
+        "file child-failure error leaked sentinel: {stderr}"
+    );
+    assert!(
+        stderr.contains("child"),
+        "expected fixed child-failure category: {stderr}"
+    );
+    file_fx.assert_xdg_dirs_clean("file child failure");
+
+    // Daemon: fake child prints sentinel to stderr and exits nonzero at finish.
+    let fx = DaemonFixture::new();
+    let mut daemon = fx.spawn_daemon_with_mode("fail", false, "fail");
+    let conn = fx.wait_ready(&mut daemon);
+    let proxy = zbus::blocking::Proxy::new(&conn, SERVICE_NAME, OBJECT_PATH, INTERFACE_NAME)
+        .expect("service proxy");
+
+    call_toggle(&proxy, "en").expect("toggle start");
+    call_toggle(&proxy, "en").expect("toggle stop");
+
+    let deadline = Instant::now() + TIMEOUT;
+    let snap = loop {
+        let json: String = proxy.call("GetSnapshot", &()).expect("GetSnapshot");
+        assert!(
+            !json.contains(SENTINEL),
+            "D-Bus snapshot leaked sentinel: {json}"
+        );
+        let snap: Value = serde_json::from_str(&json).expect("snapshot JSON");
+        if snap["phase"] == json!("error") {
+            break snap;
+        }
+        assert!(
+            snap["phase"] != json!("finished"),
+            "failing child must not finish successfully: {json}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "daemon did not reach error phase: {json}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    let error = snap["error"].as_str().unwrap_or_default();
+    assert!(!error.contains(SENTINEL), "snapshot error leaked: {error}");
+    assert!(
+        error.contains("child") || error.contains("ASR session failed"),
+        "expected fixed child-failure category: {error}"
+    );
+
+    // Raw GetSnapshot JSON and explicit CLI `status --json` stay sentinel-free.
+    let raw_snapshot: String = proxy.call("GetSnapshot", &()).expect("GetSnapshot");
+    assert!(!raw_snapshot.contains(SENTINEL));
+    let status_out = fx
+        .base_command()
+        .env("FAKE_LISTEN_CORE_MODE", "fail")
+        .args(["status", "--json"])
+        .output()
+        .expect("run status --json");
+    assert!(
+        status_out.status.success(),
+        "status --json failed: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_stdout = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        !status_stdout.contains(SENTINEL),
+        "status --json leaked sentinel: {status_stdout}"
+    );
+    let status_stderr = String::from_utf8_lossy(&status_out.stderr);
+    assert!(!status_stderr.contains(SENTINEL));
+
+    // Notifications are fixed strings and never contain the sentinel.
+    let notify_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let received = lock(&fx.notifications.received);
+        if received
+            .iter()
+            .any(|(_, body)| body == "Transcription failed")
+        {
+            drop(received);
+            break;
+        }
+        drop(received);
+        assert!(
+            Instant::now() < notify_deadline,
+            "timed out waiting for fixed failure notification"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let notices = fx.notifications.take();
+    for (title, body) in &notices {
+        assert!(!title.contains(SENTINEL) && !body.contains(SENTINEL));
+    }
+    assert!(
+        notices
+            .iter()
+            .any(|(_, body)| body == "Transcription failed"),
+        "expected fixed failure notification: {notices:?}"
+    );
+
+    daemon.terminate();
+    let (out, err) = daemon.captured_logs();
+    assert!(!out.contains(SENTINEL) && !err.contains(SENTINEL));
+    assert!(out.is_empty(), "daemon stdout must stay empty: {out}");
+    fx.assert_xdg_dirs_clean("daemon child failure");
 }
 
 #[test]

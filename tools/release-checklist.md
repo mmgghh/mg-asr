@@ -32,16 +32,12 @@ The evaluator also requires:
   each case run through the real deterministic `mg_asr_post::normalize` (plus
   `tidy_english` for English) with no word-sequence change, and `expected`
   word-equivalent to both raw and processed output. Neural punctuation output is
-  additionally verified by the ignored real-model corpus tests (run from repo root;
-  absolute paths are required because Cargo executes integration tests inside the
-  package directory, and explicitly set missing paths now fail instead of skipping):
-  ```bash
-  MG_ASR_EN_PUNCT_DIR="$PWD/models/en-punctuation" \
-  MG_ASR_FA_PUNCT_DIR="$PWD/models/fa-punctuation" \
-  MG_ASR_FA_PUNCT_WORKER="$PWD/target/release/mg-asr-fa-punct" \
-  cargo test --offline --locked -p mg-asr-post --test postproc_corpus -- --ignored --nocapture
-  ```
-  Expect `2 passed` and the printed checked-case counts (25 English, 28 Persian).
+  additionally verified by the ignored real-model corpus tests (run from repo root
+  after the release build in **Release commands** below, because the command uses
+  `$PWD/target/release/mg-asr-fa-punct`; absolute paths are required because Cargo
+  executes integration tests inside the package directory, and explicitly set
+  missing paths now fail instead of skipping). Expect `2 passed` and the printed
+  checked-case counts (25 English, 28 Persian).
 
 ## Release commands
 
@@ -54,7 +50,20 @@ cargo fmt --all -- --check
 cargo clippy --offline --locked --workspace --all-targets -- -D warnings
 dbus-run-session -- cargo test --offline --locked --workspace
 cargo test --offline --locked -p mg-asr-bench --test gates
+
+# Release preparation populates/verifies pinned models under $PWD/models/
+# (including $PWD/models/tinyasr/ and models/en-punctuation/). This downloads
+# and SHA-256-verifies (cached); use --check to verify already-fetched files.
+bash tools/fetch-models.sh
+
 cargo build --release --offline --locked --bin mg-asr --bin mg-asr-fa-punct --bin mg-asr-bench
+
+# Ignored real-model corpus tests use the built release Persian worker.
+MG_ASR_EN_PUNCT_DIR="$PWD/models/en-punctuation" \
+MG_ASR_FA_PUNCT_DIR="$PWD/models/fa-punctuation" \
+MG_ASR_FA_PUNCT_WORKER="$PWD/target/release/mg-asr-fa-punct" \
+cargo test --offline --locked -p mg-asr-post --test postproc_corpus -- --ignored --nocapture
+
 bash tools/verify-deb.sh
 ```
 
@@ -64,8 +73,12 @@ the pinned models:
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
-# Repository-tree release binary does not auto-discover models/; set packs explicitly.
-export MG_ASR_MODEL_DIR=/usr/local/share/tinyasr/models
+# `tools/fetch-models.sh` populates $PWD/models/tinyasr/ and $PWD/models/en-punctuation/.
+# Runtime model resolution checks MG_ASR_MODEL_DIR, user models, /usr/share/mg-asr/models,
+# and /usr/local/share/tinyasr/models; it does not auto-discover repo models/tinyasr/.
+# Set MG_ASR_MODEL_DIR to the verified directory you fetched/installed (either
+# "$PWD/models/tinyasr" after fetch-models, or /usr/local/share/tinyasr/models).
+export MG_ASR_MODEL_DIR="${MG_ASR_MODEL_DIR:-$PWD/models/tinyasr}"
 export MG_ASR_EN_PUNCT_DIR="$PWD/models/en-punctuation"
 
 # Engine streaming benchmarks (repeat 20 runs for p50/p95 stop-to-final latency)
@@ -114,6 +127,8 @@ if [ "${POSTPROC_ENABLED:-true}" = "false" ]; then
   printf 'version = 1\n[postproc]\nenabled = false\n' > "$base/config/mg-asr/config.toml"
 fi
 env -u WAYLAND_DISPLAY -u DISPLAY "$repo/target/release/mg-asr" daemon --hidden &
+# MG_ASR_MODEL_DIR above defaults to /usr/local/share/tinyasr/models for the
+# recorded run; use "$repo/models/tinyasr" instead after `tools/fetch-models.sh`.
 dpid=$!
 trap 'kill "$dpid" 2>/dev/null || true; wait "$dpid" 2>/dev/null || true; rm -rf "$base"' EXIT
 sleep 5

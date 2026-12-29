@@ -147,6 +147,9 @@ gate cells above.
 Run `mg-asr doctor` (see [usage.md](usage.md)) to inspect portal availability,
 shortcut bindings, clipboard/paste backends, audio server/input backend,
 model/pack/worker presence, daemon status, autostart/systemd state, and warnings.
+If the optional Persian worker fails or times out, Persian punctuation fails
+closed for that daemon/TUI run until the process restarts (normalized text is
+retained); see [privacy.md](privacy.md).
 Recommended Debian packages:
 
 ```bash

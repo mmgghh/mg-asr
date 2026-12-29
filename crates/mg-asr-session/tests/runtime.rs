@@ -890,11 +890,15 @@ fn capture_source_loss_and_failed_transition_to_error_without_finished() {
 
 #[test]
 fn engine_push_and_finish_failures_transition_to_error_without_finished() {
+    let sentinel = "BACKEND_STDERR_TRANSCRIPT_SENTINEL_7A21";
+
     // 1. Failure on push_stream while Listening.
     let harness = Harness::new(PostprocResources::default(), |backend| {
         lock(&backend.shared)
             .push_results
-            .push_back(Err(EngineError::Backend("decoder exploded".to_owned())));
+            .push_back(Err(EngineError::Backend(format!(
+                "backend stderr: {sentinel}"
+            ))));
     });
     harness.start(&base_request(Language::En));
     harness.send_audio(0, AudioEvent::Chunk(vec![0.4; 1600]));
@@ -903,15 +907,14 @@ fn engine_push_and_finish_failures_transition_to_error_without_finished() {
     loop {
         match harness.recv() {
             RuntimeEvent::Snapshot(s) if s.phase == SessionPhase::Error => {
-                assert!(
-                    s.error
-                        .as_deref()
-                        .is_some_and(|m| m.contains("decoder exploded"))
-                );
+                let error = s.error.as_deref().expect("error snapshot message");
+                assert!(!error.contains(sentinel), "snapshot leaked: {error}");
+                assert!(error.contains("backend"), "unexpected error: {error}");
                 error_snap = Some(s);
             }
             RuntimeEvent::Error(message) => {
-                assert!(message.contains("decoder exploded"));
+                assert!(!message.contains(sentinel), "error leaked: {message}");
+                assert!(message.contains("backend"), "unexpected error: {message}");
                 break;
             }
             RuntimeEvent::Finished { .. } => panic!("no Finished allowed on engine failure"),
@@ -924,8 +927,9 @@ fn engine_push_and_finish_failures_transition_to_error_without_finished() {
 
     // 2. Failure on finish_stream after Stop.
     let harness2 = Harness::new(PostprocResources::default(), |backend| {
-        lock(&backend.shared).finish_error =
-            Some(EngineError::Backend("final decode failed".to_owned()));
+        lock(&backend.shared).finish_error = Some(EngineError::ChildExit(format!(
+            "child exited with 7: {sentinel}"
+        )));
     });
     harness2.start(&base_request(Language::En));
     harness2
@@ -937,7 +941,8 @@ fn engine_push_and_finish_failures_transition_to_error_without_finished() {
     loop {
         match harness2.recv() {
             RuntimeEvent::Error(message) => {
-                assert!(message.contains("final decode failed"));
+                assert!(!message.contains(sentinel), "error leaked: {message}");
+                assert!(message.contains("child"), "unexpected error: {message}");
                 break;
             }
             RuntimeEvent::Finished { .. } => {
@@ -948,6 +953,8 @@ fn engine_push_and_finish_failures_transition_to_error_without_finished() {
                     panic!("finish_stream error must not reach SessionPhase::Finished");
                 }
                 if s.phase == SessionPhase::Error {
+                    let error = s.error.as_deref().unwrap_or_default();
+                    assert!(!error.contains(sentinel), "snapshot leaked: {error}");
                     error_snap = Some(s);
                 }
             }
@@ -956,6 +963,32 @@ fn engine_push_and_finish_failures_transition_to_error_without_finished() {
     let final_snap = error_snap.expect("Error snapshot emitted");
     assert!(final_snap.error.is_some());
     assert_eq!(lock(&harness2.backend).finish_stream_calls, 1);
+}
+
+#[test]
+fn engine_start_failure_redacts_backend_payload_in_command_error_and_snapshot() {
+    let sentinel = "START_BACKEND_STDERR_SENTINEL_9B42";
+    let harness = Harness::new(PostprocResources::default(), |backend| {
+        lock(&backend.shared).start_error =
+            Some(EngineError::Backend(format!("startup stderr: {sentinel}")));
+    });
+
+    let err = harness
+        .handle
+        .command(RuntimeCommand::Start(base_request(Language::En)))
+        .expect_err("start failure must be acknowledged as error");
+    let message = err.to_string();
+    assert!(
+        !message.contains(sentinel),
+        "command error leaked: {message}"
+    );
+    assert!(message.contains("backend"), "unexpected error: {message}");
+
+    let snapshot = harness.wait_snapshot(|s| s.phase == SessionPhase::Error);
+    let error = snapshot.error.unwrap_or_default();
+    assert!(!error.contains(sentinel), "snapshot leaked: {error}");
+    assert!(error.contains("backend"), "unexpected snapshot: {error}");
+    harness.assert_no_finished_for(Duration::from_millis(100));
 }
 
 #[test]

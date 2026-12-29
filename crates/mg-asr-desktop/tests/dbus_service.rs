@@ -814,6 +814,175 @@ async fn toggle_uses_config_defaults_persists_language_auto_paste_and_resolves_t
 }
 
 #[tokio::test]
+async fn toggle_uses_configured_system_output_postproc_and_engine() {
+    let configured_postproc = PostprocSettings {
+        enabled: false,
+        normalize: false,
+        english_punctuation: false,
+        persian_punctuation: true,
+    };
+    let rig = TestRig::with_config(|cfg| {
+        cfg.general.language = Language::En;
+        cfg.input.active = InputKind::SystemOutput;
+        cfg.input.system_output = Some("configured-sink".to_owned());
+        cfg.postproc = configured_postproc;
+        cfg.engine = EngineSettings {
+            threads: Some(3),
+            beam: 6,
+            low_cpu: true,
+        };
+    });
+    let handle = rig.start_daemon();
+    let conn = rig.connect().await;
+    let proxy = make_proxy(&conn).await;
+
+    proxy
+        .toggle("")
+        .await
+        .expect("Toggle empty starts system output");
+    let snap = get_snapshot(&proxy).await;
+    assert_eq!(snap.phase, SessionPhase::Listening);
+    assert_eq!(snap.language, Some(Language::En));
+    assert_eq!(
+        snap.input,
+        Some(InputSource::SystemOutput {
+            sink: Some("configured-sink".to_owned())
+        })
+    );
+    assert_eq!(snap.postproc, configured_postproc);
+    assert_eq!(
+        lock(&rig.capture_sources).as_slice(),
+        &[InputSource::SystemOutput {
+            sink: Some("configured-sink".to_owned())
+        }]
+    );
+    let options = lock(&rig.backend_stats).options.clone();
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].threads, 3);
+    assert_eq!(options[0].beam, 6);
+    assert!(options[0].low_cpu);
+
+    proxy.cancel().await.expect("Cancel");
+    handle.join().expect("daemon clean join");
+}
+
+#[tokio::test]
+async fn start_honors_config_defaults_and_persists_overrides_preserving_auto_threads() {
+    let configured_postproc = PostprocSettings {
+        enabled: false,
+        normalize: false,
+        english_punctuation: false,
+        persian_punctuation: false,
+    };
+    let rig = TestRig::with_config(|cfg| {
+        cfg.general.language = Language::Fa;
+        cfg.input.active = InputKind::SystemOutput;
+        cfg.input.system_output = Some("configured-sink".to_owned());
+        cfg.postproc = configured_postproc;
+        cfg.engine = EngineSettings {
+            threads: None,
+            beam: 7,
+            low_cpu: true,
+        };
+    });
+    let expected_threads = mg_asr_core::Config::default().resolve_threads();
+    let handle = rig.start_daemon();
+    let conn = rig.connect().await;
+    let proxy = make_proxy(&conn).await;
+
+    // Omitted StartRequest fields take configured language/input/postproc/engine.
+    proxy
+        .start("{}")
+        .await
+        .expect("Start with all fields omitted");
+    let snap = get_snapshot(&proxy).await;
+    assert_eq!(snap.phase, SessionPhase::Listening);
+    assert_eq!(snap.language, Some(Language::Fa));
+    assert_eq!(
+        snap.input,
+        Some(InputSource::SystemOutput {
+            sink: Some("configured-sink".to_owned())
+        })
+    );
+    assert_eq!(snap.postproc, configured_postproc);
+    let options = lock(&rig.backend_stats).options.clone();
+    assert_eq!(options[0].threads, expected_threads);
+    assert_eq!(options[0].beam, 7);
+    assert!(options[0].low_cpu);
+    let (saved, _) = mg_asr_core::load_config_from(&rig.config_path).expect("saved config");
+    assert_eq!(saved.engine.threads, None, "auto threads must stay auto");
+    assert_eq!(saved.engine.beam, 7);
+    assert!(saved.engine.low_cpu);
+    assert_eq!(saved.postproc, configured_postproc);
+    proxy.cancel().await.expect("Cancel");
+
+    // Explicit overrides persist; explicit auto threads stays None in config.
+    let req = serde_json::json!({
+        "language": "en",
+        "input": {"microphone": {"device": "explicit-mic"}},
+        "postproc": {
+            "enabled": true,
+            "normalize": false,
+            "english_punctuation": false,
+            "persian_punctuation": false
+        },
+        "engine": {"threads": null, "beam": 2, "low_cpu": false},
+        "delivery": "none"
+    })
+    .to_string();
+    proxy
+        .start(&req)
+        .await
+        .expect("Start with explicit overrides");
+    let snap = get_snapshot(&proxy).await;
+    assert_eq!(snap.language, Some(Language::En));
+    assert_eq!(
+        snap.input,
+        Some(InputSource::Microphone {
+            device: Some("explicit-mic".to_owned())
+        })
+    );
+    assert!(snap.postproc.enabled);
+    assert!(!snap.postproc.normalize);
+    assert!(!snap.postproc.english_punctuation);
+    assert!(!snap.postproc.persian_punctuation);
+
+    let options = lock(&rig.backend_stats).options.clone();
+    assert_eq!(options[1].threads, expected_threads);
+    assert_eq!(options[1].beam, 2);
+    assert!(!options[1].low_cpu);
+
+    let (saved, _) = mg_asr_core::load_config_from(&rig.config_path).expect("saved config");
+    assert_eq!(saved.general.language, Language::En);
+    assert_eq!(saved.input.active, InputKind::Microphone);
+    assert_eq!(saved.input.microphone.as_deref(), Some("explicit-mic"));
+    assert!(saved.postproc.enabled);
+    assert!(!saved.postproc.normalize);
+    assert_eq!(
+        saved.engine.threads, None,
+        "explicit auto threads must not collapse to a concrete Some value"
+    );
+    assert_eq!(saved.engine.beam, 2);
+    assert!(!saved.engine.low_cpu);
+    proxy.cancel().await.expect("Cancel");
+
+    // Explicit concrete thread count is persisted as selected.
+    proxy
+        .start(r#"{"engine":{"threads":5}}"#)
+        .await
+        .expect("Start with explicit concrete threads");
+    let options = lock(&rig.backend_stats).options.clone();
+    assert_eq!(options[2].threads, 5);
+    let (saved, _) = mg_asr_core::load_config_from(&rig.config_path).expect("saved config");
+    assert_eq!(saved.engine.threads, Some(5));
+    assert_eq!(saved.engine.beam, 2);
+    assert!(!saved.engine.low_cpu);
+    proxy.cancel().await.expect("Cancel");
+
+    handle.join().expect("daemon clean join");
+}
+
+#[tokio::test]
 async fn tui_start_delivery_none_is_honored_and_copy_last_uses_clipboard_safely() {
     let rig = TestRig::new();
     let handle = rig.start_daemon();

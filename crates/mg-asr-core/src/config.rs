@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{EngineSettings, Language, PostprocSettings};
+use crate::{EngineSettings, InputKind, InputSource, Language, PostprocSettings};
 
 pub use crate::paths::{
     config_path, config_path_from, ensure_state_dir, state_dir, state_dir_from,
@@ -59,7 +59,7 @@ const POSTPROC_KEYS: &[&str] = &[
     "persian_punctuation",
 ];
 const DELIVERY_KEYS: &[&str] = &["auto_paste"];
-const INPUT_KEYS: &[&str] = &["microphone", "system_output"];
+const INPUT_KEYS: &[&str] = &["active", "microphone", "system_output"];
 const SHORTCUTS_KEYS: &[&str] = &["toggle", "english", "persian"];
 const PROVIDER_KEYS: &[&str] = &["base_url", "model"];
 
@@ -136,13 +136,63 @@ pub struct DeliveryConfig {
 
 /// Input device selection (`[input]`).
 ///
-/// `None` selects the system default source/sink at Start. A monitor source is
-/// one specific sink (or the default sink at Start), never "all system audio".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// `active` records which kind of input was last used so all four combinations
+/// persist across restarts: default/specific microphone and default/specific
+/// system output. `None` device/sink selects the server default at Start. A
+/// monitor source is one specific sink (or the default sink at Start), never
+/// "all system audio".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InputConfig {
+    /// Last-used input kind (defaults to microphone).
+    pub active: InputKind,
     pub microphone: Option<String>,
     pub system_output: Option<String>,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            active: InputKind::Microphone,
+            microphone: None,
+            system_output: None,
+        }
+    }
+}
+
+impl InputConfig {
+    /// Convert the last-used input selection to a session [`InputSource`].
+    pub fn to_source(&self) -> InputSource {
+        match self.active {
+            InputKind::Microphone => InputSource::Microphone {
+                device: self.microphone.clone(),
+            },
+            InputKind::SystemOutput => InputSource::SystemOutput {
+                sink: self.system_output.clone(),
+            },
+        }
+    }
+
+    /// Record `source` as the last-used input while preserving the other kind's
+    /// remembered device selection.
+    pub fn update_from_source(&mut self, source: &InputSource) {
+        match source {
+            InputSource::Microphone { device } => {
+                self.active = InputKind::Microphone;
+                self.microphone = device.clone();
+            }
+            InputSource::SystemOutput { sink } => {
+                self.active = InputKind::SystemOutput;
+                self.system_output = sink.clone();
+            }
+        }
+    }
+}
+
+impl From<&InputConfig> for InputSource {
+    fn from(config: &InputConfig) -> Self {
+        config.to_source()
+    }
 }
 
 /// Shortcut triggers (`[shortcuts]`).
@@ -530,8 +580,17 @@ fn parse_input(root: &Table) -> Result<InputConfig, ConfigError> {
     let Some(table) = section_table(root, "input")? else {
         return Ok(out);
     };
+    let has_active = table.contains_key("active");
+    if let Some(active) = field::<InputKind>(table, "active", "input.active")? {
+        out.active = active;
+    }
     out.microphone = field::<String>(table, "microphone", "input.microphone")?;
     out.system_output = field::<String>(table, "system_output", "input.system_output")?;
+    // Backward compatibility for configs written before `active` existed:
+    // a configured system output with no microphone means system output was active.
+    if !has_active && out.microphone.is_none() && out.system_output.is_some() {
+        out.active = InputKind::SystemOutput;
+    }
     Ok(out)
 }
 

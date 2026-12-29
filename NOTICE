@@ -30,7 +30,14 @@ This project integrates or uses the following third-party components:
      (paper: https://arxiv.org/abs/2407.13142)
    - License: Apache License 2.0 (Apache-2.0)
 
-4. Horizon-Labs punctuation model (optional Persian punctuation restoration
-   candidate, subject to the Phase 0 / Phase 4 performance and memory gates)
+4. Horizon-Labs punctuation model (optional Persian punctuation pack, shipped
+   separately as `mg-asr-models-fa-punctuation`)
    - Model: https://huggingface.co/Horizon-Labs/punctuation-restoration-small
    - License: Apache License 2.0 (Apache-2.0)
+   - Opt-in and default-off; runs asynchronously in the isolated
+     `mg-asr-fa-punct` worker, which is spawned lazily on the first punctuated
+     Persian segment and is not started for default configurations. When active
+     it costs roughly 0.6–0.75 GiB of additional separate-process memory (R17
+     keep decision for the optional pack). If it fails, Persian punctuation
+     fails closed until the daemon/TUI restarts while fast normalized text is
+     retained.

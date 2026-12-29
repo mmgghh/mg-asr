@@ -8,10 +8,10 @@
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use mg_asr_core::paths::{MODEL_ASR_FILE, MODEL_VAD_FILE, resolve_model_dir};
+use mg_asr_core::paths::{MODEL_ASR_FILE, MODEL_VAD_FILE, config_path, resolve_model_dir};
 use mg_asr_core::{
-    ClientError, ClipboardSink, InputDevice, Language, RuntimeEvent, SessionSnapshot, StartRequest,
-    TuiClient,
+    ClientError, ClipboardSink, Config, InputDevice, Language, RuntimeEvent, SessionSnapshot,
+    StartRequest, TuiClient, load_config_from,
 };
 use mg_asr_desktop::clipboard::system_clipboard;
 use mg_asr_engine::{AsrBackend, EngineHandle, NativeBackend, child_backend_from_env};
@@ -30,12 +30,30 @@ use crate::file_cmd::{
 
 const EMBED_THREADS: u16 = 4;
 
+/// Load startup config safely from the XDG config path; failures fall back to
+/// schema defaults so the TUI always opens.
+fn load_startup_config() -> Config {
+    load_config_from(&config_path())
+        .map(|(config, _warnings)| config)
+        .unwrap_or_default()
+}
+
+/// Seed next-session TUI draft settings from loaded config for both embedded
+/// and attached modes. `--lang` overrides only the draft language.
+fn apply_config_draft(app: &mut AppState, config: &Config, lang_override: Option<Language>) {
+    app.language = lang_override.unwrap_or(config.general.language);
+    app.input = config.input.to_source();
+    app.postproc = config.postproc;
+    app.engine = config.engine;
+}
+
 /// Entry point for `mg-asr tui [--embedded]` and bare `mg-asr`.
 pub fn run(args: &TuiArgs) -> Result<(), String> {
     if !args.embedded {
         return run_attached(args);
     }
 
+    let config = load_startup_config();
     let env_backend = backend_env_value()?;
     let backend_kind = resolve_backend_kind(args.backend, env_backend.as_deref())?;
 
@@ -91,7 +109,7 @@ pub fn run(args: &TuiArgs) -> Result<(), String> {
     };
 
     let mut app = AppState::with_client(client.as_ref(), AppMode::Embedded);
-    app.language = args.lang.map(Language::from).unwrap_or(Language::En);
+    apply_config_draft(&mut app, &config, args.lang.map(Language::from));
     app.model_status = model_status;
     app.persian_punct_available = persian_available;
     configure_export_handlers(&mut app, clipboard_sink, clipboard_unavailable_reason);
@@ -115,14 +133,9 @@ fn run_attached(args: &TuiArgs) -> Result<(), String> {
         Err(err) => (None, Some(err.to_string())),
     };
 
+    let config = load_startup_config();
     let mut app = AppState::with_client(&client, AppMode::Attached);
-    app.language = args.lang.map(Language::from).unwrap_or_else(|| {
-        app.snapshot.language.unwrap_or_else(|| {
-            mg_asr_core::load_config_from(&mg_asr_core::paths::config_path())
-                .map(|(cfg, _)| cfg.general.language)
-                .unwrap_or(Language::En)
-        })
-    });
+    apply_config_draft(&mut app, &config, args.lang.map(Language::from));
     if let Ok(doctor_json) = client.doctor()
         && let Some((ms, persian_available)) = model_status_from_doctor_json(&doctor_json)
     {
@@ -387,6 +400,89 @@ mod tests {
         let copy_err = client.copy_last().unwrap_err();
         assert!(matches!(copy_err, ClientError::Unavailable(ref m) if m.contains("transcript")));
         assert!(!copy_err.to_string().contains("Task 2.4"));
+    }
+
+    #[test]
+    fn config_draft_seeding_honors_language_input_postproc_and_engine_in_both_modes() {
+        struct RecordingClient {
+            starts: Mutex<Vec<StartRequest>>,
+        }
+        impl TuiClient for RecordingClient {
+            fn snapshot(&self) -> Result<SessionSnapshot, ClientError> {
+                Ok(SessionSnapshot::default())
+            }
+            fn start(&self, request: StartRequest) -> Result<(), ClientError> {
+                self.starts.lock().unwrap().push(request);
+                Ok(())
+            }
+            fn stop(&self) -> Result<(), ClientError> {
+                Ok(())
+            }
+            fn cancel(&self) -> Result<(), ClientError> {
+                Ok(())
+            }
+            fn copy_last(&self) -> Result<(), ClientError> {
+                Ok(())
+            }
+            fn list_inputs(&self) -> Result<Vec<InputDevice>, ClientError> {
+                Ok(Vec::new())
+            }
+            fn subscribe(&self) -> Result<Receiver<RuntimeEvent>, ClientError> {
+                Err(ClientError::Unavailable("not used".to_owned()))
+            }
+        }
+
+        let mut config = Config::default();
+        config.general.language = Language::Fa;
+        config
+            .input
+            .update_from_source(&mg_asr_core::InputSource::SystemOutput {
+                sink: Some("configured-sink.monitor".to_owned()),
+            });
+        config.postproc.enabled = false;
+        config.postproc.normalize = false;
+        config.engine = mg_asr_core::EngineSettings {
+            threads: None,
+            beam: 7,
+            low_cpu: true,
+        };
+
+        let client = RecordingClient {
+            starts: Mutex::new(Vec::new()),
+        };
+        let mut app = AppState::with_client(&client, AppMode::Attached);
+        apply_config_draft(&mut app, &config, None);
+        assert_eq!(app.language, Language::Fa);
+        assert_eq!(
+            app.input,
+            mg_asr_core::InputSource::SystemOutput {
+                sink: Some("configured-sink.monitor".to_owned())
+            }
+        );
+        assert_eq!(app.postproc, config.postproc);
+        assert_eq!(app.engine, config.engine);
+
+        // Attached start sends the configured draft, never clobbering configured input/postproc.
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+            &client,
+        );
+        let starts = client.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].language, Language::Fa);
+        assert_eq!(starts[0].input, app.input);
+        assert_eq!(starts[0].postproc, config.postproc);
+        assert_eq!(starts[0].engine, config.engine);
+        assert!(!starts[0].postproc.enabled);
+        drop(starts);
+
+        // `--lang` overrides only language; input/postproc/engine still come from config.
+        let mut embedded_app = AppState::with_client(&client, AppMode::Embedded);
+        apply_config_draft(&mut embedded_app, &config, Some(Language::En));
+        assert_eq!(embedded_app.language, Language::En);
+        assert_eq!(embedded_app.input, app.input);
+        assert_eq!(embedded_app.postproc, config.postproc);
+        assert_eq!(embedded_app.engine, config.engine);
     }
 
     #[test]

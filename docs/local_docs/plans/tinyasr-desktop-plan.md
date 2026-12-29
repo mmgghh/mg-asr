@@ -6,7 +6,7 @@
 
 **Architecture:** One Rust workspace builds one `mg-asr` binary with daemon, TUI, and CLI modes. A resident per-user daemon owns TinyASR sessions, audio capture, shortcuts, and delivery; the TUI and CLI are thin clients over a JSON-over-D-Bus API. All recognition output is kept as an immutable raw word stream; normalization, punctuation, and later rewrites are derived layers that can fail or be disabled without losing raw text.
 
-**Tech Stack:** Rust 2024 (MSRV 1.85), `tinyasr` pinned to rev `39021c5372df3d311c9968583c60331e03ab097b`, `sherpa-onnx = "=2.0.4"` for English punctuation, `ort` + `tokenizers` for the optional Persian punctuation pack, `ratatui`/`crossterm`, `zbus`/`ashpd`, `tokio`, `clap`, `serde`, `toml`, `oo7`, `reqwest`, `llama-cpp-2`, `ffmpeg`, PipeWire/Pulse command-line capture, systemd/XDG autostart, Debian packaging.
+**Tech Stack:** Rust 2024 (MSRV 1.89, required by the pinned TinyASR revision), `tinyasr` pinned to rev `39021c5372df3d311c9968583c60331e03ab097b`, `sherpa-onnx = "=2.0.4"` for English punctuation, `ort` + `tokenizers` for the optional Persian punctuation pack, `ratatui`/`crossterm`, `zbus`/`ashpd`, `tokio`, `clap`, `serde`, `toml`, `oo7`, `reqwest`, `llama-cpp-2`, `ffmpeg`, PipeWire/Pulse command-line capture, systemd/XDG autostart, Debian packaging.
 
 **Spec:** `reports/TinyASR desktop speech plan.md` plus the Settled Decisions and Global Constraints below (confirmed 2026-12-29).
 
@@ -98,7 +98,7 @@ Exit gate: pinned TinyASR builds and runs on this machine; real-speech baselines
 - Consumes: upstream `tinyasr` crate at rev `39021c5372df3d311c9968583c60331e03ab097b`.
 - Produces: workspace metadata, `mg-asr-engine` crate with the pinned dependency, a manual probe that loads `en-fa.tzf` + `silero_vad.onnx`, opens an `en` session, pushes silence, finishes, and prints event count.
 
-- [ ] **Step 1: Create the workspace skeleton and pin dependencies.** Use edition 2024, `rust-version = "1.85"`, resolver 3. Add workspace dependencies for `tinyasr` (git + exact rev), `sherpa-onnx = "=2.0.4"`, serde, serde_json, thiserror, crossbeam-channel, tokio, zbus, ashpd, ratatui, crossterm, clap, toml, oo7, reqwest, ort, tokenizers, llama-cpp-2. Do not add model binaries yet.
+- [ ] **Step 1: Create the workspace skeleton and pin dependencies.** Use edition 2024, `rust-version = "1.89"` (pinned TinyASR uses AVX-512/target features stabilized in Rust 1.89 on x86_64), resolver 3. Add workspace dependencies for `tinyasr` (git + exact rev), `sherpa-onnx = "=2.0.4"`, serde, serde_json, thiserror, crossbeam-channel, tokio, zbus, ashpd, ratatui, crossterm, clap, toml, oo7, reqwest, ort, tokenizers, llama-cpp-2. Do not add model binaries yet.
 - [ ] **Step 2: Add licensing and probe files.** Add the GPL-3.0-or-later license and a `NOTICE` naming TinyASR (GPL-3.0-or-later), Silero VAD (MIT), sherpa-onnx/Edge-Punct-Casing (Apache-2.0), and the optional Horizon-Labs punctuation model (Apache-2.0). Implement `native_probe` against the pinned crate’s public Rust API; print `loaded`, then `events=<n>`.
 - [ ] **Step 3: Verify the pinned dependency builds and runs.**
 
@@ -179,7 +179,7 @@ git commit -m "add desktop capability probes and four-session matrix"
 - Consumes: `sherpa-onnx` 2.0.4 `OnlinePunctuation`; `ort` + `tokenizers` for the Persian candidate; model files acquired according to the manifests.
 - Produces: measured p50/p95 latency and RSS for English (8 and 75 words) and Persian Horizon-Labs small int8 (30 and 100 words, 2 and 4 threads); a fixture corpus with at least 20 raw/expected cases per language covering numbers, negation, ZWNJ, colloquial Persian, mixed Latin/Persian terms, and protected names.
 
-- [ ] **Step 1: Write the benchmark example and failing corpus checks.** `punct_bench en --model-dir models/en-punctuation --text-file ...` and `punct_bench fa --model-dir models/fa-punctuation --text-file ...` print JSON timings and RSS. Corpus lines are `{ "id": "...", "language": "en|fa", "raw": "..." }`; assert every id is unique and every line parses.
+- [ ] **Step 1: Write the benchmark example and failing corpus checks.** `punct_bench en --model-dir models/en-punctuation --text-file ...` and, for the Persian candidate, the isolated worker `mg-asr-fa-punct --bench --model-dir models/fa-punctuation --text-file ...` (R27) print JSON timings and RSS. Corpus lines are `{ "id": "...", "language": "en|fa", "raw": "..." }`; assert every id is unique and every line parses.
 - [ ] **Step 2: Acquire models outside git and record checksums.** Verify licenses in the manifests (English Apache-2.0; Persian candidate Apache-2.0). Do not commit large `.onnx` files.
 - [ ] **Step 3: Run measurements and the gate.** English must complete a 75-word paragraph at p95 ≤ 30 ms at 2 threads and load without network. For Persian, approve the `Horizon-Labs/punctuation-restoration-small` int8 pack for Phase 4 only if a 30-word segment p95 is ≤ 1.5 s at 4 threads with RSS ≤ 512 MiB; otherwise record the failure and exclude the pack from v1.0. Save the result table and the decision in `bench/results/phase0-postproc.md`.
 - [ ] **Step 4: Commit (no model binaries).**
@@ -497,7 +497,7 @@ pub fn spawn_capture(source: InputSource) -> Result<(CaptureHandle, crossbeam_ch
 impl CaptureHandle { pub fn stop(self); }
 ```
 
-- Backend selection: if `pactl info` reports a PipeWire server and `pw-record` exists, use native PipeWire; otherwise `parecord`. Microphone default: `pw-record --raw --format=s16 --rate=16000 --channels=1 -` (or `--target <device>` when chosen); Pulse fallback: `parecord --raw --device=@DEFAULT_SOURCE@ --rate=16000 --channels=1 --format=s16le --client-name=mg-asr --stream-name=mg-asr microphone`. Phase 2 only lists/spawns microphones; system-output variants return `AudioError::NotImplemented` until Task 4.1.
+- Backend selection: if `pactl info` reports a PipeWire server and `pw-record` exists, use native PipeWire; otherwise `parecord`. Microphone default: `pw-record --raw --format=s16 --rate=16000 --channels=1 -` (or `--target <device>` when chosen); Pulse fallback: `parecord --raw --device=@DEFAULT_SOURCE@ --rate=16000 --channels=1 --format=s16le --client-name=mg-asr --stream-name=mg-asr`. Phase 2 only lists/spawns microphones; system-output variants return `AudioError::NotImplemented` until Task 4.1.
 
 - [ ] **Step 1: Create fake `pactl`/`pw-record` scripts and failing tests.** Fake `pw-record` writes 1600 little-endian s16 samples per chunk and records argv. Tests: device inventory parses sources and marks the default; capture yields 1600-sample `f32` chunks with amplitude conversion; selected device is passed as one argv element (no shell); stop kills and reaps the child; child exit after start emits `SourceLost`; missing binaries return `AudioError::Unavailable`; `SystemOutput` returns `NotImplemented` in this phase.
 - [ ] **Step 2: Run tests and confirm failure.** Run: `cargo test -p mg-asr-audio --test capture`

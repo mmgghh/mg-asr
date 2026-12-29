@@ -31,8 +31,9 @@ is claimed as passed; see [docs/desktop-support.md](docs/desktop-support.md) and
   pack.
 - Immutable raw words are always preserved; post-processing layers are derived
   and can fail or be disabled without losing raw text.
-- Privacy-first: no hidden transcript history, no transcript in logs,
-  notifications, config, or state unless explicit `--debug-transcripts` is on.
+- Privacy-first: no hidden transcript history; transcript text is never written
+  to logs, notifications, config, or state. `--debug-transcripts` is opt-in and
+  enables stderr logging only (never notifications, config, or state).
 
 ## Requirements
 
@@ -124,8 +125,11 @@ mg-asr devices
 mg-asr doctor
 ```
 
-`mg-asr file`, `--output`, and explicit Save/Copy actions are the only ways
-transcripts leave the app. There is no hidden history.
+Transcript text leaves the app only through explicit destinations: `mg-asr file`
+stdout/`--output`, TUI Save/Copy, clipboard delivery (the default for daemon and
+hotkey sessions), explicit `mg-asr status --json`, and D-Bus snapshot/event
+responses. Configuration, the Wayland restore token, and model files never
+contain transcript text. There is no hidden history or transcript log.
 
 ## Keybindings
 
@@ -187,11 +191,14 @@ their upstream licenses and are never committed to git.
 
 ## Privacy
 
-No transcript history is stored. Configuration, the Wayland restore token, and
-models are the only local files; `docs/privacy.md` documents exactly what is
-stored where, how to clear the clipboard and optional pack, what the clipboard
-holds, and how `--debug-transcripts` works (stderr-only, opt-in). Panic output
-and error messages are payload-free. See [docs/privacy.md](docs/privacy.md).
+No transcript history is stored. Explicit transcript destinations are `mg-asr
+file` stdout/`--output`, TUI Save/Copy, clipboard delivery, explicit `mg-asr
+status --json`, and D-Bus snapshot/event responses. Configuration, the Wayland
+restore token, and model files never contain transcript text; `docs/privacy.md`
+documents exactly what is stored where, how to clear the clipboard and optional
+pack, what the clipboard holds, and how `--debug-transcripts` works (stderr-only
+logging, opt-in, never notifications/config/state). Panic output and error
+messages are payload-free. See [docs/privacy.md](docs/privacy.md).
 
 ## Troubleshooting
 

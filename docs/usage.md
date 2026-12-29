@@ -28,7 +28,9 @@ mg-asr file AUDIO --lang en|fa [--output PATH] [--format text|json]
   (`--output -` is stdout). JSON output is version 1 with immutable `raw` words,
   derived `segments`, `postprocessing` status, `language`, `source`, and final
   `text`.
-- `--no-postproc` makes output equal the raw transcript.
+- `--no-postproc` makes output equal the raw transcript. Otherwise file mode
+  uses the configured `[postproc]` defaults (for example, config
+  `enabled = false` disables post-processing globally).
 - `--lang` is required (`en` or `fa`); there is no language auto-detection.
 - `--backend native` (default) uses the pinned TinyASR library; `child` uses a
   streaming `tinyasr-listen-core` helper (`MG_ASR_TINYASR_CLI` overrides path;
@@ -158,6 +160,7 @@ persian_punctuation = false   # opt-in; requires optional Persian pack + worker
 auto_paste = false       # opt-in; clipboard is always copied first
 
 [input]
+active = "microphone"          # "microphone" or "system_output" (last-used kind)
 microphone = "device-id"       # omit for server default
 system_output = "sink-name"    # omit for default sink resolved at Start
 
@@ -170,7 +173,10 @@ persian = "Ctrl+Alt+P"
 Shortcut strings are preferred X11/portal triggers; on Wayland the portal's
 returned trigger description is authoritative. `auto_paste` can also be changed
 through D-Bus `SetAutoPaste(bool)`; secrets never go in config (future v1.1
-providers use Secret Service via `oo7`).
+providers use Secret Service via `oo7`). The daemon persists the last-used
+language, input kind/device, and `auto_paste`; TUI drafts and file post-processing
+defaults are seeded from the same config so changes apply consistently across
+file, embedded TUI, attached TUI, and daemon/hotkey paths.
 
 ## Models and post-processing
 
@@ -196,8 +202,11 @@ never downloaded at runtime.
   the isolated `mg-asr-fa-punct` worker are present. The worker starts lazily on
   the first punctuated Persian segment; asynchronous overlay never delays
   `Finished` or clipboard delivery, and a failed/slow worker leaves resulting
-  text on the fast normalized layer. Active worker memory is roughly 0.6–0.75
-  GiB separate-process cost. The base package deliberately excludes the pack and
+  text on the fast normalized layer. If the worker fails to start, times out,
+  crashes, or breaks protocol, Persian punctuation fails closed until the daemon
+  or TUI process restarts (fast normalized text remains). Active worker memory
+  is roughly 0.6–0.75 GiB separate-process cost. The base package deliberately
+  excludes the pack and
   worker; install `mg-asr-models-fa-punctuation` (or fetch into a user model
   directory and ensure the worker binary is locatable via installation beside
   `mg-asr`, `PATH`, or `MG_ASR_FA_PUNCT_WORKER`).

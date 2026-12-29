@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::RecvTimeoutError;
 use mg_asr_audio::{AudioError, decode_file};
 use mg_asr_core::paths::{MODEL_ASR_FILE, MODEL_VAD_FILE, model_dir_candidates, resolve_model_dir};
-use mg_asr_core::{AsrEvent, Language, PostprocSettings, Transcript};
+use mg_asr_core::{
+    AsrEvent, Language, PostprocSettings, Transcript, config_path, load_config_from,
+};
 use mg_asr_engine::{
     AsrBackend, EngineError, EngineEvent, EngineHandle, EngineMode, NativeBackend, SessionOptions,
     child_backend_from_env,
@@ -58,31 +60,8 @@ pub(crate) fn resolve_backend_kind(
 
 /// Error strings safe for stderr: child/decoder diagnostics and backend payloads never forwarded.
 pub(crate) fn safe_engine_error(err: &EngineError) -> String {
-    match err {
-        EngineError::Busy => "an ASR session is already active".to_owned(),
-        EngineError::ModelLoad(message) => {
-            // Model load runs before any audio is transcribed, so paths only.
-            format!("failed to load ASR models: {message}")
-        }
-        EngineError::Backend(_) => {
-            "ASR backend failed during recognition (backend diagnostic omitted for privacy)"
-                .to_owned()
-        }
-        EngineError::InvalidState(state) => format!("invalid engine state: {state}"),
-        EngineError::ChannelClosed => {
-            "engine channel closed during file transcription".to_owned()
-        }
-        EngineError::QueueFull => {
-            "engine audio queue is full and did not drain in time".to_owned()
-        }
-        EngineError::Spawn(message) => {
-            format!("failed to spawn ASR child process: {message}")
-        }
-        EngineError::ChildExit(_) => {
-            "ASR child process failed (nonzero exit, timeout, or pipe error; child stderr omitted for privacy)"
-                .to_owned()
-        }
-    }
+    err.log_debug_detail_if_enabled("file");
+    err.safe_message()
 }
 
 fn format_audio_error(err: &AudioError) -> String {
@@ -317,6 +296,25 @@ fn write_stdout(text: &str) -> Result<(), String> {
         .map_err(|err| format!("failed to write transcript to stdout: {err}"))
 }
 
+/// Effective file-mode post-processing settings: loaded config `[postproc]`
+/// defaults, with `--no-postproc` forcing post-processing off. Config loading
+/// failures fall back to schema defaults so file mode never requires D-Bus or
+/// a graphical session and never blocks transcription.
+fn effective_file_postproc(config: &mg_asr_core::Config, no_postproc: bool) -> PostprocSettings {
+    let mut settings = config.postproc;
+    if no_postproc {
+        settings.enabled = false;
+    }
+    settings
+}
+
+fn file_postproc_settings(no_postproc: bool) -> PostprocSettings {
+    let config = load_config_from(&config_path())
+        .map(|(config, _warnings)| config)
+        .unwrap_or_default();
+    effective_file_postproc(&config, no_postproc)
+}
+
 pub fn run(args: &FileArgs, debug_transcripts: bool) -> Result<(), String> {
     let language: Language = args.lang.into();
     let env_backend = backend_env_value()?;
@@ -325,10 +323,7 @@ pub fn run(args: &FileArgs, debug_transcripts: bool) -> Result<(), String> {
     // Open/decode input first so missing or unopenable audio fails fast before model load.
     let reader = decode_file(&args.audio).map_err(|err| format_audio_error(&err))?;
 
-    let settings = PostprocSettings {
-        enabled: !args.no_postproc,
-        ..PostprocSettings::default()
-    };
+    let settings = file_postproc_settings(args.no_postproc);
     let english: Option<Arc<dyn Punctuator>> =
         if settings.enabled && settings.english_punctuation && language == Language::En {
             load_english_punctuator(args.threads.max(1))
@@ -439,6 +434,30 @@ mod tests {
 
         assert!(safe_engine_error(&EngineError::QueueFull).contains("queue"));
         assert!(safe_engine_error(&EngineError::ChannelClosed).contains("channel"));
+    }
+
+    #[test]
+    fn file_mode_honors_config_postproc_defaults_and_no_postproc_override() {
+        let mut config = mg_asr_core::Config::default();
+        config.postproc.enabled = false;
+        config.postproc.normalize = false;
+        config.postproc.english_punctuation = false;
+        config.postproc.persian_punctuation = false;
+
+        let settings = effective_file_postproc(&config, false);
+        assert!(!settings.enabled);
+        assert!(!settings.normalize);
+        assert!(!settings.english_punctuation);
+        assert!(!settings.persian_punctuation);
+
+        // --no-postproc also forces off while config enables post-processing.
+        let defaults = mg_asr_core::Config::default();
+        let enabled = effective_file_postproc(&defaults, false);
+        assert!(enabled.enabled);
+        assert!(enabled.english_punctuation);
+        let forced_off = effective_file_postproc(&defaults, true);
+        assert!(!forced_off.enabled);
+        assert!(forced_off.english_punctuation);
     }
 
     use mg_asr_core::Word;

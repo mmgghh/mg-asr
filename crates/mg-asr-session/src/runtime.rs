@@ -667,7 +667,8 @@ impl Controller {
         };
 
         if let Err(err) = self.start_engine_with_retry(options) {
-            let message = err.to_string();
+            err.log_debug_detail_if_enabled("session");
+            let message = err.safe_message();
             self.fail_session(message.clone());
             return Err(RuntimeError::Engine(message));
         }
@@ -723,7 +724,8 @@ impl Controller {
         }
 
         if let Err(err) = self.engine.finish() {
-            let message = err.to_string();
+            err.log_debug_detail_if_enabled("session");
+            let message = err.safe_message();
             self.fail_session(message.clone());
             return Err(RuntimeError::Engine(message));
         }
@@ -740,7 +742,11 @@ impl Controller {
             AudioEvent::Chunk(pcm) => {
                 if let Err(err) = self.engine.push(pcm) {
                     // Never silently drop audio: fail the session visibly.
-                    self.fail_session(format!("failed to push audio to ASR engine: {err}"));
+                    err.log_debug_detail_if_enabled("session");
+                    self.fail_session(format!(
+                        "failed to push audio to ASR engine: {}",
+                        err.safe_message()
+                    ));
                 }
             }
             AudioEvent::SourceLost(message) => {
@@ -806,7 +812,8 @@ impl Controller {
             }
             EngineEvent::Finished(Err(err)) => {
                 if self.phase == SessionPhase::Listening || self.phase == SessionPhase::Finishing {
-                    self.fail_session(format!("ASR session failed: {err}"));
+                    err.log_debug_detail_if_enabled("session");
+                    self.fail_session(format!("ASR session failed: {}", err.safe_message()));
                 }
             }
             EngineEvent::Cancelled => {

@@ -21,9 +21,8 @@ use mg_asr_core::paths::{
     MODEL_ASR_FILE, MODEL_VAD_FILE, config_path, model_dir_candidates, resolve_model_dir,
 };
 use mg_asr_core::{
-    ClipboardSink, Config, DeliveryIntent, EngineSettings, InputSource, Language, RuntimeCommand,
-    RuntimeEvent, SessionPhase, SessionSnapshot, StartRequest, load_config_from,
-    save_config_atomic,
+    ClipboardSink, Config, DeliveryIntent, EngineSettings, Language, RuntimeCommand, RuntimeEvent,
+    SessionPhase, SessionSnapshot, StartRequest, load_config_from, save_config_atomic,
 };
 use mg_asr_engine::{EngineHandle, NativeBackend, child_backend_from_env};
 use mg_asr_post::EnglishPunctuator;
@@ -346,9 +345,10 @@ fn build_production_runtime_parts(
     let engine = match backend_kind {
         "child" => {
             let child = child_backend_from_env().map_err(|err| {
+                err.log_debug_detail_if_enabled("daemon");
                 format!(
                     "failed to initialize child ASR backend: {}",
-                    safe_engine_diag(&err)
+                    err.safe_message()
                 )
             })?;
             EngineHandle::spawn(Box::new(child))
@@ -360,10 +360,8 @@ fn build_production_runtime_parts(
                 )
             })?;
             let native = NativeBackend::load(&model_dir).map_err(|err| {
-                format!(
-                    "failed to load native ASR models: {}",
-                    safe_engine_diag(&err)
-                )
+                err.log_debug_detail_if_enabled("daemon");
+                format!("failed to load native ASR models: {}", err.safe_message())
             })?;
             EngineHandle::spawn(Box::new(native))
         }
@@ -376,12 +374,59 @@ fn build_production_runtime_parts(
     })
 }
 
-fn safe_engine_diag(err: &mg_asr_engine::EngineError) -> String {
-    match err {
-        mg_asr_engine::EngineError::Backend(_) => {
-            "ASR backend error (diagnostic omitted for privacy)".to_owned()
+/// Fill omitted top-level request fields from `config`, including omitted
+/// subfields of explicit `postproc`/`engine` objects so partial overrides keep
+/// configured defaults. Non-object values are left untouched for serde to
+/// reject with the fixed privacy-safe parse error.
+fn fill_missing_request_defaults(value: &mut Value, config: &Config) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if !object.contains_key("language")
+        && let Ok(language) = serde_json::to_value(config.general.language)
+    {
+        object.insert("language".to_owned(), language);
+    }
+    if !object.contains_key("input")
+        && let Ok(input) = serde_json::to_value(config.input.to_source())
+    {
+        object.insert("input".to_owned(), input);
+    }
+
+    match object.get_mut("postproc") {
+        Some(Value::Object(overrides)) => {
+            if let Ok(defaults) = serde_json::to_value(config.postproc)
+                && let Value::Object(defaults) = defaults
+            {
+                for (key, default_value) in defaults {
+                    overrides.entry(key).or_insert(default_value);
+                }
+            }
         }
-        other => other.to_string(),
+        None => {
+            if let Ok(defaults) = serde_json::to_value(config.postproc) {
+                object.insert("postproc".to_owned(), defaults);
+            }
+        }
+        Some(_) => {}
+    }
+
+    match object.get_mut("engine") {
+        Some(Value::Object(overrides)) => {
+            if let Ok(defaults) = serde_json::to_value(config.engine)
+                && let Value::Object(defaults) = defaults
+            {
+                for (key, default_value) in defaults {
+                    overrides.entry(key).or_insert(default_value);
+                }
+            }
+        }
+        None => {
+            if let Ok(defaults) = serde_json::to_value(config.engine) {
+                object.insert("engine".to_owned(), defaults);
+            }
+        }
+        Some(_) => {}
     }
 }
 
@@ -563,18 +608,20 @@ impl DaemonService {
     }
 
     pub fn start(&self, request_json: &str) -> Result<(), String> {
-        // Parse into Value first only to detect omitted fields; never include raw
-        // values or serde field values in error messages (privacy).
-        let value: Value = serde_json::from_str(request_json).map_err(|err| {
+        // Parse into Value first to fill omitted fields from config and detect
+        // omitted defaults; never include raw values in error messages (privacy).
+        let mut value: Value = serde_json::from_str(request_json).map_err(|err| {
             format!(
                 "invalid StartRequest JSON syntax (line {}, column {})",
                 err.line(),
                 err.column()
             )
         })?;
-        let mut request: StartRequest = serde_json::from_value(value.clone())
-            .map_err(|_| "invalid StartRequest JSON (unexpected field type or value)".to_owned())?;
         let _guard = lock(&self.inner.transition_lock);
+        let mut next_cfg = lock(&self.inner.config).clone();
+        fill_missing_request_defaults(&mut value, &next_cfg);
+        let mut request: StartRequest = serde_json::from_value(value)
+            .map_err(|_| "invalid StartRequest JSON (unexpected field type or value)".to_owned())?;
         let runtime = self.ensure_runtime()?;
         let phase = runtime.snapshot().phase;
         match phase {
@@ -591,20 +638,19 @@ impl DaemonService {
             SessionPhase::Idle | SessionPhase::Finished | SessionPhase::Error => {}
         }
 
-        let mut next_cfg = lock(&self.inner.config).clone();
-        // Config supplies post-processing and engine defaults unless request overrides.
-        if value.get("postproc").is_none() {
-            request.postproc = next_cfg.postproc;
-        }
-        if value.get("engine").is_none() {
-            request.engine = next_cfg.engine;
-        }
-        if request.engine.threads.is_none() {
-            request.engine.threads = Some(next_cfg.resolve_threads());
-        }
+        // Persist the effective language/input/postproc/engine settings. Keep
+        // `engine.threads = None` as auto in config (never collapse it to the
+        // resolved concrete count) unless the caller explicitly selected a count.
         next_cfg.general.language = request.language;
-        apply_input_to_config(&mut next_cfg, &request.input);
+        next_cfg.postproc = request.postproc;
+        next_cfg.engine = request.engine;
+        next_cfg.input.update_from_source(&request.input);
         self.persist_config(next_cfg)?;
+
+        // Resolve auto threads for this runtime request only; config keeps None.
+        if request.engine.threads.is_none() {
+            request.engine.threads = Some(lock(&self.inner.config).resolve_threads());
+        }
         *lock(&self.inner.session_delivery_intent) = request.delivery;
 
         runtime
@@ -668,12 +714,11 @@ impl DaemonService {
         if let Some(lang) = requested_lang {
             next_cfg.general.language = lang;
         }
-        // Toggle uses last-used microphone selection; system-output capture is Task 4.1.
+        // Toggle uses the configured last-used input (microphone or system output)
+        // and configured postproc/engine settings.
         let request = StartRequest {
             language: next_cfg.general.language,
-            input: InputSource::Microphone {
-                device: next_cfg.input.microphone.clone(),
-            },
+            input: next_cfg.input.to_source(),
             postproc: next_cfg.postproc,
             engine: EngineSettings {
                 threads: Some(next_cfg.resolve_threads()),
@@ -919,17 +964,6 @@ fn spawn_event_bridge(
         })
         .expect("spawn event bridge thread");
     (stop_tx, join)
-}
-
-fn apply_input_to_config(config: &mut Config, input: &InputSource) {
-    match input {
-        InputSource::Microphone { device } => {
-            config.input.microphone = device.clone();
-        }
-        InputSource::SystemOutput { sink } => {
-            config.input.system_output = sink.clone();
-        }
-    }
 }
 
 fn phase_slug(phase: SessionPhase) -> &'static str {

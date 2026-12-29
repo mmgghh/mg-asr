@@ -9,9 +9,10 @@ use std::sync::{Mutex, MutexGuard};
 use mg_asr_core::paths::{self, model_dir_candidates, model_dir_candidates_from};
 use mg_asr_core::{
     CONFIG_VERSION, Config, ConfigError, DeliveryConfig, EngineSettings, GeneralConfig,
-    InputConfig, Language, PostprocSettings, ProviderConfig, ShortcutConfig, config_path,
-    ensure_state_dir, load_config, load_config_from, load_config_with_warnings, parse_config_str,
-    resolve_threads_for, save_config, save_config_atomic, state_dir,
+    InputConfig, InputKind, InputSource, Language, PostprocSettings, ProviderConfig,
+    ShortcutConfig, config_path, ensure_state_dir, load_config, load_config_from,
+    load_config_with_warnings, parse_config_str, resolve_threads_for, save_config,
+    save_config_atomic, state_dir,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -244,6 +245,7 @@ fn non_default_roundtrip_equals_input() {
         },
         delivery: DeliveryConfig { auto_paste: true },
         input: InputConfig {
+            active: InputKind::SystemOutput,
             microphone: Some("alsa_input.usb-headset".to_string()),
             system_output: Some("alsa_output.speakers.monitor".to_string()),
         },
@@ -580,6 +582,84 @@ fn version_mismatch_fails_with_expected_and_actual() {
 }
 
 #[test]
+fn input_active_source_roundtrips_all_four_cases() {
+    let cases = [
+        (
+            InputSource::Microphone { device: None },
+            InputKind::Microphone,
+        ),
+        (
+            InputSource::Microphone {
+                device: Some("usb-mic".to_owned()),
+            },
+            InputKind::Microphone,
+        ),
+        (
+            InputSource::SystemOutput { sink: None },
+            InputKind::SystemOutput,
+        ),
+        (
+            InputSource::SystemOutput {
+                sink: Some("speakers.monitor".to_owned()),
+            },
+            InputKind::SystemOutput,
+        ),
+    ];
+
+    for (source, expected_active) in cases {
+        let mut input = InputConfig::default();
+        input.update_from_source(&source);
+        assert_eq!(input.active, expected_active);
+        assert_eq!(input.to_source(), source);
+        assert_eq!(InputSource::from(&input), source);
+
+        let config = Config {
+            input,
+            ..Config::default()
+        };
+        let serialized = toml::to_string_pretty(&config).unwrap();
+        let (parsed, warnings) = parse_config_str(&serialized).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(parsed.input, config.input);
+        assert_eq!(parsed.input.to_source(), source);
+    }
+
+    // Explicit `[input] active` parsing covers specific devices directly.
+    let (parsed, warnings) =
+        parse_config_str("[input]\nactive = \"system_output\"\nsystem_output = \"sink.monitor\"\n")
+            .expect("explicit active config");
+    assert!(warnings.is_empty());
+    assert_eq!(
+        parsed.input.to_source(),
+        InputSource::SystemOutput {
+            sink: Some("sink.monitor".to_owned())
+        }
+    );
+    let (parsed, warnings) =
+        parse_config_str("[input]\nactive = \"microphone\"\nmicrophone = \"mic-a\"\n")
+            .expect("explicit microphone config");
+    assert!(warnings.is_empty());
+    assert_eq!(
+        parsed.input.to_source(),
+        InputSource::Microphone {
+            device: Some("mic-a".to_owned())
+        }
+    );
+
+    // Legacy configs without `active` and with only `system_output` infer system output.
+    let (legacy, warnings) =
+        parse_config_str("[input]\nsystem_output = \"old-sink\"\n").expect("legacy input config");
+    assert!(warnings.is_empty());
+    assert_eq!(legacy.input.active, InputKind::SystemOutput);
+    assert_eq!(
+        legacy.input.to_source(),
+        InputSource::SystemOutput {
+            sink: Some("old-sink".to_owned())
+        }
+    );
+}
+
+#[test]
 fn threads_none_resolves_to_clamped_physical_cores() {
     let config = Config::default();
     assert_eq!(config.engine.threads, None);
@@ -612,8 +692,13 @@ fn input_shortcut_and_postproc_defaults_match_spec() {
     assert!(config.postproc.english_punctuation);
     assert!(!config.postproc.persian_punctuation);
     assert!(!config.delivery.auto_paste);
+    assert_eq!(config.input.active, InputKind::Microphone);
     assert_eq!(config.input.microphone, None);
     assert_eq!(config.input.system_output, None);
+    assert_eq!(
+        config.input.to_source(),
+        InputSource::Microphone { device: None }
+    );
     assert_eq!(config.shortcuts.toggle, "Ctrl+Alt+Space");
     assert_eq!(config.shortcuts.english, "Ctrl+Alt+E");
     assert_eq!(config.shortcuts.persian, "Ctrl+Alt+P");
@@ -629,6 +714,7 @@ fn invalid_field_types_name_their_field() {
         ("[delivery]\nauto_paste = \"yes\"\n", "delivery.auto_paste"),
         ("[input]\nmicrophone = 42\n", "input.microphone"),
         ("[input]\nsystem_output = false\n", "input.system_output"),
+        ("[input]\nactive = \"speaker\"\n", "input.active"),
         ("[shortcuts]\npersian = 9\n", "shortcuts.persian"),
         ("[shortcuts]\ntoggle = []\n", "shortcuts.toggle"),
         ("[postproc]\nenabled = \"true\"\n", "postproc.enabled"),

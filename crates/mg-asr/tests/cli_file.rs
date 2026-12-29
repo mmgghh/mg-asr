@@ -62,8 +62,13 @@ impl CliFixture {
     }
 
     fn command(&self) -> Command {
+        let root = self._temp.path();
         let mut cmd = Command::cargo_bin("mg-asr").expect("mg-asr binary");
-        cmd.env("MG_ASR_BACKEND", "child")
+        cmd.env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("xdg-config"))
+            .env("XDG_STATE_HOME", root.join("xdg-state"))
+            .env("XDG_DATA_HOME", root.join("xdg-data"))
+            .env("MG_ASR_BACKEND", "child")
             .env("MG_ASR_TINYASR_CLI", fake_script())
             .env("MG_ASR_MODEL_DIR", &self.model_dir)
             .env("MG_ASR_EN_PUNCT_DIR", &self.absent_punct_dir)
@@ -195,6 +200,40 @@ fn json_output_matches_version_one_schema_and_raw_timestamps() {
     assert_eq!(segments[0]["stages"], json!(["normalize"]));
     assert_eq!(segments[0]["fallback"], json!("en_punctuator_unavailable"));
     assert_eq!(value["text"], json!("hello world again"));
+}
+
+#[test]
+fn config_postproc_disabled_disables_file_postprocessing_and_no_postproc_still_forces_off() {
+    let fx = CliFixture::new();
+    let cfg_dir = fx._temp.path().join("xdg-config").join("mg-asr");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::write(
+        cfg_dir.join("config.toml"),
+        "version = 1\n[postproc]\nenabled = false\nnormalize = false\nenglish_punctuation = false\npersian_punctuation = false\n",
+    )
+    .unwrap();
+
+    // Without --no-postproc, config enabled=false disables post-processing.
+    let assert = fx
+        .file_command("en")
+        .args(["--format", "json"])
+        .assert()
+        .success();
+    let value: Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(value["postprocessing"]["enabled"], json!(false));
+    assert_eq!(value["postprocessing"]["stages"], json!([]));
+    assert_eq!(value["text"], value["raw"]["text"]);
+    assert_eq!(value["segments"][0]["stages"], json!([]));
+
+    // --no-postproc remains an explicit forced-off override.
+    let assert = fx
+        .file_command("fa")
+        .args(["--no-postproc", "--format", "json"])
+        .assert()
+        .success();
+    let value: Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(value["postprocessing"]["enabled"], json!(false));
+    assert_eq!(value["text"], json!("سلام دنیا كتاب"));
 }
 
 #[test]

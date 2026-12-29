@@ -99,6 +99,9 @@ rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/mg-asr/models/fa-punctuation"
 Also ensure `[postproc] persian_punctuation = false` in config (the default).
 The worker binary `mg-asr-fa-punct` is lazy and only runs during an explicitly
 enabled Persian session; removing the package/model directory removes the pack.
+If the worker fails to start, times out, crashes, or breaks its protocol,
+Persian punctuation fails closed for the remainder of that daemon/TUI process
+run while fast normalized text is retained; restart the daemon or TUI to retry.
 
 **Wayland restore token** (revokes persisted auto-paste consent; next auto-paste
 asks for consent again, up to one prompt per attempt):

@@ -14,7 +14,7 @@ Files: *
 Copyright: 2026 mg-asr contributors
 License: GPL-3.0-or-later
 
-Files: en-fa.tzf
+Files: models/tinyasr/en-fa.tzf
 Copyright: TinyASR contributors
 License: GPL-3.0-or-later
 Comment: TinyASR source https://github.com/dkaraush/tinyasr pinned at commit
@@ -22,7 +22,7 @@ Comment: TinyASR source https://github.com/dkaraush/tinyasr pinned at commit
  https://huggingface.co/TelegramMessenger/TinyASR snapshot
  0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239.
 
-Files: silero_vad.onnx
+Files: models/tinyasr/silero_vad.onnx
 Copyright: Silero VAD contributors
 License: MIT
 Comment: Silero VAD https://github.com/snakers4/silero-vad. Model file
