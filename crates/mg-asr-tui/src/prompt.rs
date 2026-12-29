@@ -213,11 +213,8 @@ fn expand_home(raw: &str) -> PathBuf {
 
 /// Default save target prefilled in the prompt.
 ///
-/// Task 2.4 replaces call sites with `mg_asr_core::export::default_save_path()`
-/// (Documents/HOME with timestamp and collision avoidance).
+/// Delegates to `mg_asr_core::export::default_save_path()` (Documents if present,
+/// else HOME; `mg-asr-YYYYMMDD-HHMMSS.txt` with `-1`/`-2` collision avoidance).
 pub fn default_save_path() -> PathBuf {
-    match std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-        Some(home) => PathBuf::from(home).join("mg-asr-transcript.txt"),
-        None => PathBuf::from("mg-asr-transcript.txt"),
-    }
+    mg_asr_core::export::default_save_path()
 }

@@ -14,6 +14,7 @@ pub use client::{ClientError, TuiClient};
 pub use clipboard::ClipboardSink;
 pub use export::{
     EXPORT_VERSION, ExportDocument, ExportPostprocessing, ExportRaw, ExportSegment, ExportSource,
+    default_save_path, write_text_atomic,
 };
 pub use input::{InputDevice, InputKind, InputSource};
 pub use language::Language;

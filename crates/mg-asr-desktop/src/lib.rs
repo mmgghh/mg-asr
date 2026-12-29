@@ -5,4 +5,7 @@
 /// Later tasks reuse or promote these helpers into their production modules
 /// (`identity.rs` in Task 3.1, `shortcuts/portal.rs` in Task 3.3, and
 /// `delivery/tokens.rs` / `delivery/wayland.rs` in Task 2.4).
+pub mod clipboard;
 pub mod probe;
+
+pub use clipboard::{ClipboardBackendKind, ClipboardError, SystemClipboard, system_clipboard};

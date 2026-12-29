@@ -19,7 +19,7 @@ use mg_asr_core::{
 use crate::prompt::{PromptEvent, SavePrompt, default_save_path};
 
 /// Save callback: `(destination path, selected view text) -> result`.
-/// Injected by Task 2.4 to delegate atomic file writing.
+/// Defaults to `mg_asr_core::write_text_atomic`; tests or callers may override.
 pub type SaveHandler = Arc<dyn Fn(&Path, &str) -> Result<(), String> + Send + Sync>;
 /// Copy callback: `(selected view text) -> result`, overriding `TuiClient::copy_last`.
 pub type CopyHandler = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
@@ -193,7 +193,7 @@ impl AppState {
             status_message: None,
             status_kind: StatusKind::default(),
             model_status: ModelStatus::default(),
-            save_handler: None,
+            save_handler: Some(default_save_handler()),
             copy_handler: None,
         }
     }
@@ -221,8 +221,13 @@ impl AppState {
     }
 
     pub fn set_status(&mut self, kind: StatusKind, message: impl Into<String>) {
+        let raw = message.into();
+        let clean: String = raw
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
         self.status_kind = kind;
-        self.status_message = Some(message.into());
+        self.status_message = Some(clean);
     }
 
     pub fn phase(&self) -> SessionPhase {
@@ -258,7 +263,7 @@ impl AppState {
         }
     }
 
-    /// Text corresponding to the selected view (used by Save and Task 2.4 Copy/export).
+    /// Text corresponding to the selected view (used by Save, Copy, and export actions).
     pub fn selected_view_text(&self) -> String {
         match self.view {
             TranscriptView::Raw => self.snapshot.raw_text.clone(),
@@ -684,7 +689,10 @@ impl AppState {
     fn perform_copy(&mut self, client: &dyn TuiClient) {
         match self.copy_outcome(client) {
             Ok(()) => self.set_status(StatusKind::Success, "Copied to clipboard"),
-            Err(message) => self.set_status(StatusKind::Error, format!("Copy failed: {message}")),
+            Err(message) => {
+                let safe = self.redact_transcript_in_status(&message);
+                self.set_status(StatusKind::Error, format!("Copy failed: {safe}"));
+            }
         }
     }
 
@@ -693,15 +701,21 @@ impl AppState {
         let save_result = match &self.save_handler {
             Some(handler) => handler(path, &text)
                 .map(|()| format!("Saved to {}", path.display()))
-                .map_err(|err| format!("Save failed: {err}")),
-            None => Err("Save failed: save handler not configured (wired in Task 2.4)".to_owned()),
+                .map_err(|err| {
+                    let safe = self.redact_transcript_in_status(&err);
+                    format!("Save failed: {safe}")
+                }),
+            None => Err("Save failed: save handler not configured".to_owned()),
         };
 
         if also_copy {
             let copy_result: Result<String, String> = self
                 .copy_outcome(client)
                 .map(|()| "Copied to clipboard".to_owned())
-                .map_err(|err| format!("Copy failed: {err}"));
+                .map_err(|err| {
+                    let safe = self.redact_transcript_in_status(&err);
+                    format!("Copy failed: {safe}")
+                });
             let both_ok = save_result.is_ok() && copy_result.is_ok();
             let (save_part, copy_part) = (save_result.as_ref(), copy_result.as_ref());
             let save_text = match save_part {
@@ -725,6 +739,24 @@ impl AppState {
             Ok(message) => self.set_status(StatusKind::Success, message),
             Err(message) => self.set_status(StatusKind::Error, message),
         }
+    }
+
+    /// Defense-in-depth: handlers normally return only non-transcript diagnostics,
+    /// but if an error string echoes substantial transcript text, strip it before
+    /// placing it in the status line. Short substrings (<8 chars) are ignored so
+    /// ordinary words in diagnostics are never mangled.
+    fn redact_transcript_in_status(&self, message: &str) -> String {
+        let mut out = message.to_owned();
+        for needle in [
+            self.snapshot.raw_text.trim(),
+            self.snapshot.processed_text.trim(),
+            self.snapshot.partial_text.trim(),
+        ] {
+            if needle.chars().count() >= 8 && out.contains(needle) {
+                out = out.replace(needle, "<redacted>");
+            }
+        }
+        out
     }
 
     fn reload_inputs(&mut self, client: &dyn TuiClient) {
@@ -852,4 +884,12 @@ pub(crate) fn phase_name(phase: SessionPhase) -> &'static str {
         SessionPhase::Finished => "Finished",
         SessionPhase::Error => "Error",
     }
+}
+
+/// Default Save handler wired to `mg_asr_core::write_text_atomic` (errors carry
+/// only paths/OS messages, never transcript text).
+pub fn default_save_handler() -> SaveHandler {
+    Arc::new(|path: &Path, text: &str| {
+        mg_asr_core::export::write_text_atomic(path, text).map_err(|err| err.to_string())
+    })
 }

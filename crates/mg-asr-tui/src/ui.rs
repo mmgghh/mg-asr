@@ -218,7 +218,10 @@ fn render_status(rect: Rect, frame: &mut Frame<'_>, app: &AppState) {
         .split(rect);
 
     let (msg, msg_style) = match &app.status_message {
-        Some(text) => (text.clone(), status_style(app.status_kind)),
+        Some(text) => (
+            clean_for_display(text).into_owned(),
+            status_style(app.status_kind),
+        ),
         None => (
             "Ready — Ctrl+R start/stop, Tab view, p/l/i settings (idle), s/c/b save/copy"
                 .to_owned(),

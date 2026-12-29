@@ -10,7 +10,7 @@ pub mod ui;
 
 pub use app::{
     ActionAvailability, AppMode, AppState, CopyHandler, ModelStatus, Overlay, SaveHandler,
-    SettingsOverlay, StatusKind, TranscriptView,
+    SettingsOverlay, StatusKind, TranscriptView, default_save_handler,
 };
 pub use event::{TICK_INTERVAL, handle_crossterm_event, run};
 pub use prompt::{PromptEvent, PromptStage, SavePrompt, default_save_path};

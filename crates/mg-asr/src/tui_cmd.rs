@@ -1,5 +1,6 @@
 //! `mg-asr tui --embedded` wiring: constructs engine, post-processing resources,
-//! session runtime, and the embedded `TuiClient` (`mg_asr_session::EmbeddedClient`).
+//! session runtime, clipboard/export handlers, and the embedded `TuiClient`
+//! (`mg_asr_session::EmbeddedClient`).
 //!
 //! Bare `mg-asr` / `mg-asr tui` without `--embedded` remain a clear placeholder
 //! until the D-Bus daemon client lands in Task 3.5.
@@ -9,12 +10,14 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use mg_asr_core::paths::{MODEL_ASR_FILE, MODEL_VAD_FILE, resolve_model_dir};
 use mg_asr_core::{
-    ClientError, InputDevice, Language, RuntimeEvent, SessionSnapshot, StartRequest, TuiClient,
+    ClientError, ClipboardSink, InputDevice, Language, RuntimeEvent, SessionSnapshot, StartRequest,
+    TuiClient,
 };
+use mg_asr_desktop::clipboard::system_clipboard;
 use mg_asr_engine::{AsrBackend, EngineHandle, NativeBackend, child_backend_from_env};
 use mg_asr_post::{Punctuator, punctuation::english::ENGLISH_PUNCTUATOR_ID};
 use mg_asr_session::{EmbeddedClient, PostprocResources, RuntimeHandle};
-use mg_asr_tui::{AppMode, AppState, ModelStatus, StatusKind};
+use mg_asr_tui::{AppMode, AppState, ModelStatus, StatusKind, default_save_handler};
 
 use crate::cli::TuiArgs;
 use crate::file_cmd::{
@@ -36,6 +39,13 @@ pub fn run(args: &TuiArgs) -> Result<(), String> {
     let env_backend = backend_env_value()?;
     let backend_kind = resolve_backend_kind(args.backend, env_backend.as_deref())?;
 
+    // Detect desktop clipboard once (non-blocking: only checks XDG_SESSION_TYPE and PATH).
+    // If unavailable, TUI still opens and Copy reports the clear reason in status.
+    let (clipboard_sink, clipboard_unavailable_reason) = match system_clipboard() {
+        Ok(sink) => (Some(sink), None),
+        Err(err) => (None, Some(err.to_string())),
+    };
+
     // Load English punctuation once; Persian punctuator stays None until Task 4.2.
     let english: Option<Arc<dyn Punctuator>> = load_english_punctuator(EMBED_THREADS);
     let english_status = if english.is_some() {
@@ -46,8 +56,11 @@ pub fn run(args: &TuiArgs) -> Result<(), String> {
     let persian_status = "not enabled (Persian pack lands in Task 4.2)".to_owned();
     let resources = PostprocResources::new(english, None);
 
-    let (client, model_status, startup_error) = match build_runtime_client(backend_kind, resources)
-    {
+    let (client, model_status, startup_error) = match build_runtime_client(
+        backend_kind,
+        resources,
+        clipboard_sink.clone(),
+    ) {
         Ok((embedded, asr_status)) => (
             Box::new(embedded) as Box<dyn TuiClient>,
             ModelStatus {
@@ -73,6 +86,7 @@ pub fn run(args: &TuiArgs) -> Result<(), String> {
     let mut app = AppState::with_client(client.as_ref(), AppMode::Embedded);
     app.language = args.lang.map(Language::from).unwrap_or(Language::En);
     app.model_status = model_status;
+    configure_export_handlers(&mut app, clipboard_sink, clipboard_unavailable_reason);
     if let Some(message) = startup_error {
         app.set_status(StatusKind::Error, message);
     }
@@ -81,9 +95,32 @@ pub fn run(args: &TuiArgs) -> Result<(), String> {
     mg_asr_tui::run(client.as_ref(), app)
 }
 
+/// Wire explicit TUI Save and Copy actions to atomic export and the system clipboard.
+///
+/// Save writes only the chosen file after TUI prompt/overwrite confirmation (no
+/// hidden history). Copy passes the currently selected view text (Processed by
+/// default, Raw after Tab) to `ClipboardSink` on stdin. When clipboard is
+/// unavailable, Copy and Save + Copy report the clear reason in status while Save
+/// and the rest of the TUI continue working.
+fn configure_export_handlers(
+    app: &mut AppState,
+    clipboard: Option<Arc<dyn ClipboardSink>>,
+    unavailable_reason: Option<String>,
+) {
+    app.default_save_path = mg_asr_core::default_save_path();
+    app.set_save_handler(Some(default_save_handler()));
+    app.set_copy_handler(Some(Arc::new(move |text: &str| match &clipboard {
+        Some(sink) => sink.copy(text),
+        None => Err(unavailable_reason
+            .clone()
+            .unwrap_or_else(|| "clipboard unavailable: no clipboard backend detected".to_owned())),
+    })));
+}
+
 fn build_runtime_client(
     backend_kind: BackendKind,
     resources: PostprocResources,
+    clipboard: Option<Arc<dyn ClipboardSink>>,
 ) -> Result<(EmbeddedClient, String), String> {
     let (backend, status): (Box<dyn AsrBackend>, String) = match backend_kind {
         BackendKind::Native => {
@@ -107,7 +144,11 @@ fn build_runtime_client(
 
     let engine = EngineHandle::spawn(backend);
     let runtime = RuntimeHandle::spawn(engine, resources);
-    Ok((EmbeddedClient::new(runtime), status))
+    let client = match clipboard {
+        Some(sink) => EmbeddedClient::new(runtime).with_clipboard_sink(sink),
+        None => EmbeddedClient::new(runtime),
+    };
+    Ok((client, status))
 }
 
 /// Fallback client used when ASR models/backend fail to construct at startup so
@@ -153,7 +194,7 @@ impl TuiClient for UnavailableEngineClient {
 
     fn copy_last(&self) -> Result<(), ClientError> {
         Err(ClientError::Unavailable(
-            "clipboard sink is not configured (wired in Task 2.4)".to_owned(),
+            "no transcript available to copy because the session engine is unavailable".to_owned(),
         ))
     }
 
@@ -169,6 +210,25 @@ impl TuiClient for UnavailableEngineClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use mg_asr_core::{SessionPhase, SessionSnapshot};
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    struct FakeSink {
+        copied: Mutex<Vec<String>>,
+        fail_with: Option<String>,
+    }
+
+    impl ClipboardSink for FakeSink {
+        fn copy(&self, text: &str) -> Result<(), String> {
+            if let Some(err) = &self.fail_with {
+                return Err(err.clone());
+            }
+            self.copied.lock().unwrap().push(text.to_owned());
+            Ok(())
+        }
+    }
 
     #[test]
     fn non_embedded_tui_is_a_clear_placeholder_until_task_3_5() {
@@ -202,5 +262,120 @@ mod tests {
             rx.recv_timeout(std::time::Duration::from_millis(10))
                 .is_err()
         );
+
+        // CopyLast fallback reports clear non-transcript unavailability (no Task 2.4 placeholder text).
+        let copy_err = client.copy_last().unwrap_err();
+        assert!(matches!(copy_err, ClientError::Unavailable(ref m) if m.contains("transcript")));
+        assert!(!copy_err.to_string().contains("Task 2.4"));
+    }
+
+    #[test]
+    fn export_handlers_wire_selected_view_and_atomic_save_with_fake_sink() {
+        let client = UnavailableEngineClient::new("not running".to_owned());
+        let mut app = AppState::with_client(&client, AppMode::Embedded);
+        app.apply_snapshot(SessionSnapshot {
+            phase: SessionPhase::Finished,
+            raw_text: "raw selected words".to_owned(),
+            processed_text: "Processed selected words.".to_owned(),
+            ..SessionSnapshot::default()
+        });
+
+        let sink = Arc::new(FakeSink {
+            copied: Mutex::new(Vec::new()),
+            fail_with: None,
+        });
+        configure_export_handlers(&mut app, Some(sink.clone()), None);
+
+        // Copy defaults to Processed view via sink.
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+            &client,
+        );
+        assert_eq!(
+            sink.copied.lock().unwrap().as_slice(),
+            &["Processed selected words.".to_owned()]
+        );
+
+        // Tab -> Raw view Copy uses selected view text.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &client);
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+            &client,
+        );
+        assert_eq!(
+            sink.copied.lock().unwrap().last().unwrap(),
+            "raw selected words"
+        );
+
+        // Save via Save+Copy writes chosen file atomically and reports both.
+        let dir =
+            std::env::temp_dir().join(format!("mg-asr-tui-cmd-wire-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target: &Path = &dir.join("chosen.txt");
+        app.default_save_path = target.to_path_buf();
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+            &client,
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &client);
+        assert_eq!(
+            std::fs::read_to_string(target).unwrap(),
+            "raw selected words"
+        );
+        assert_eq!(app.status_kind, StatusKind::Success);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unavailable_clipboard_keeps_tui_and_save_working_with_clear_status() {
+        let client = UnavailableEngineClient::new("not running".to_owned());
+        let mut app = AppState::with_client(&client, AppMode::Embedded);
+        app.apply_snapshot(SessionSnapshot {
+            phase: SessionPhase::Finished,
+            raw_text: "private raw".to_owned(),
+            processed_text: "Private processed.".to_owned(),
+            ..SessionSnapshot::default()
+        });
+        configure_export_handlers(
+            &mut app,
+            None,
+            Some("clipboard unavailable: test session has no display".to_owned()),
+        );
+
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+            &client,
+        );
+        assert_eq!(app.status_kind, StatusKind::Error);
+        let status = app.status_message.clone().unwrap_or_default();
+        assert!(status.contains("unavailable"), "{status}");
+        assert!(!status.contains("Private processed"));
+        assert!(!app.should_quit);
+
+        // Save + Copy still saves file and reports both results.
+        let dir = std::env::temp_dir().join(format!(
+            "mg-asr-tui-cmd-unavail-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        app.default_save_path = dir.join("keep.txt");
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+            &client,
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &client);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("keep.txt")).unwrap(),
+            "Private processed."
+        );
+        assert_eq!(app.status_kind, StatusKind::Error);
+        let status = app.status_message.unwrap_or_default();
+        assert!(
+            status.contains("Saved") && status.contains("unavailable"),
+            "{status}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

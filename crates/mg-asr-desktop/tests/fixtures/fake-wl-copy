@@ -1,0 +1,85 @@
+#!/bin/sh
+# Fake wl-copy helper for clipboard tests (POSIX sh; no PATH dependency for interpreter).
+#
+# Environment:
+#   FAKE_CLIPBOARD_STATE     file where stdin text is stored (atomically)
+#   FAKE_CLIPBOARD_ARGV_LOG  append-only log of argv (argc and |arg| tokens)
+#   FAKE_CLIPBOARD_PID_LOG   append-only log of helper/background PIDs
+#   FAKE_WL_COPY_MODE        normal | spawn-owner | foreground-owner | hang | fail | echo-stderr
+#   FAKE_CLIPBOARD_MODE      fallback mode when FAKE_WL_COPY_MODE is unset
+#   FAKE_EXIT_CODE           exit code for fail mode (default 1)
+#   FAKE_READ_STDIN          "0" to exit immediately in fail mode without reading stdin
+
+set -u
+
+# Fake helper needs coreutils (cat/mv/rm/sleep) even when test restricts PATH.
+PATH="/usr/bin:/bin"
+export PATH
+
+mode="${FAKE_WL_COPY_MODE:-${FAKE_CLIPBOARD_MODE:-normal}}"
+state="${FAKE_CLIPBOARD_STATE:-}"
+argv_log="${FAKE_CLIPBOARD_ARGV_LOG:-}"
+pid_log="${FAKE_CLIPBOARD_PID_LOG:-}"
+
+if [ -n "$argv_log" ]; then
+    printf 'wl-copy:%s' "$#" >> "$argv_log"
+    for arg in "$@"; do
+        printf ' |%s|' "$arg" >> "$argv_log"
+    done
+    printf '\n' >> "$argv_log"
+fi
+
+if [ -n "$pid_log" ]; then
+    printf 'main:%s\n' "$$" >> "$pid_log"
+fi
+
+store_stdin() {
+    if [ -z "$state" ]; then
+        cat >/dev/null
+        return 0
+    fi
+    tmp="$state.tmp.$$"
+    if cat > "$tmp"; then
+        mv -f "$tmp" "$state"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+case "$mode" in
+    hang)
+        exec sleep 30
+        ;;
+    hang-after-read)
+        cat >/dev/null
+        exec sleep 30
+        ;;
+    fail)
+        if [ "${FAKE_READ_STDIN:-1}" = "1" ]; then
+            cat >/dev/null
+        fi
+        exit "${FAKE_EXIT_CODE:-1}"
+        ;;
+    echo-stderr)
+        cat >&2
+        exit "${FAKE_EXIT_CODE:-1}"
+        ;;
+    spawn-owner)
+        store_stdin || exit 2
+        ( exec sleep 30 ) &
+        bg=$!
+        if [ -n "$pid_log" ]; then
+            printf 'bg:%s\n' "$bg" >> "$pid_log"
+        fi
+        exit 0
+        ;;
+    foreground-owner)
+        store_stdin || exit 2
+        exec sleep 30
+        ;;
+    normal|*)
+        store_stdin || exit 2
+        exit 0
+        ;;
+esac

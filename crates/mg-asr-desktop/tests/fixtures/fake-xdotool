@@ -1,0 +1,36 @@
+#!/bin/sh
+# Fake xdotool helper fixture for desktop tests (POSIX sh).
+# Logs argv and supports normal/fail/hang modes; never invoked on clipboard paths.
+
+set -u
+
+PATH="/usr/bin:/bin"
+export PATH
+
+mode="${FAKE_XDOTOOL_MODE:-normal}"
+argv_log="${FAKE_XDOTOOL_ARGV_LOG:-${FAKE_CLIPBOARD_ARGV_LOG:-}}"
+pid_log="${FAKE_CLIPBOARD_PID_LOG:-}"
+
+if [ -n "$argv_log" ]; then
+    printf 'xdotool:%s' "$#" >> "$argv_log"
+    for arg in "$@"; do
+        printf ' |%s|' "$arg" >> "$argv_log"
+    done
+    printf '\n' >> "$argv_log"
+fi
+
+if [ -n "$pid_log" ]; then
+    printf 'xdotool:%s\n' "$$" >> "$pid_log"
+fi
+
+case "$mode" in
+    hang)
+        exec sleep 30
+        ;;
+    fail)
+        exit "${FAKE_EXIT_CODE:-1}"
+        ;;
+    *)
+        exit 0
+        ;;
+esac

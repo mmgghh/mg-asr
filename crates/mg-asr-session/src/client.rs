@@ -18,8 +18,8 @@ type InputLister = Arc<dyn Fn() -> Result<Vec<InputDevice>, AudioError> + Send +
 /// `TuiClient` that drives an embedded session runtime directly over channels
 /// and shared state (no D-Bus, no daemon).
 ///
-/// Copy delegates to an injected `ClipboardSink` (wired by Task 2.4); until one
-/// is attached, `copy_last`/`copy_text` return `ClientError::Unavailable`.
+/// Copy delegates to an injected `ClipboardSink` (e.g. desktop system clipboard);
+/// until one is attached, `copy_last`/`copy_text` return `ClientError::Unavailable`.
 pub struct EmbeddedClient {
     runtime: Arc<RuntimeHandle>,
     clipboard: Option<Arc<dyn ClipboardSink>>,
@@ -75,7 +75,7 @@ impl EmbeddedClient {
         match &self.clipboard {
             Some(sink) => sink.copy(text).map_err(ClientError::Unavailable),
             None => Err(ClientError::Unavailable(
-                "clipboard sink is not configured (wired in Task 2.4)".to_owned(),
+                "clipboard unavailable: no clipboard sink is configured".to_owned(),
             )),
         }
     }

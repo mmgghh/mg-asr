@@ -12,6 +12,7 @@ mg-asr-engine.workspace = true
 mg-asr-audio.workspace = true
 mg-asr-post.workspace = true
 mg-asr-session.workspace = true
+mg-asr-desktop.workspace = true
 mg-asr-tui.workspace = true
 clap.workspace = true
 crossbeam-channel.workspace = true
@@ -19,4 +20,5 @@ serde_json.workspace = true
 
 [dev-dependencies]
 assert_cmd = "2"
+crossterm.workspace = true
 tempfile = "3"
