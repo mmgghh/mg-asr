@@ -1,4 +1,6 @@
-//! Reusable metric functions for the `mg-asr-bench` benchmark binary.
+//! Reusable metric functions and v1.0 release-gate evaluation for `mg-asr-bench`.
+
+pub mod gates;
 
 /// Real-time factor: wall time divided by audio duration, both in milliseconds.
 ///

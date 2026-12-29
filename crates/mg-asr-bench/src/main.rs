@@ -7,6 +7,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use mg_asr_bench::gates::{evaluate_scenario_file, report_to_json};
 use mg_asr_bench::{rss_kib_from_status, rtf};
 use serde::Serialize;
 
@@ -26,6 +27,15 @@ struct Cli {
 enum BenchCommand {
     /// Run a streaming engine session on an audio fixture and print one JSON line.
     Engine(EngineArgs),
+    /// Evaluate recorded v1.0 scenario metrics against the release gate.
+    Gates(GatesArgs),
+}
+
+#[derive(Args)]
+struct GatesArgs {
+    /// Scenario JSON file to evaluate (for example bench/scenarios/v1.0.json).
+    #[arg(long)]
+    scenario: PathBuf,
 }
 
 #[derive(Args)]
@@ -95,6 +105,13 @@ impl BenchError {
             message: format!("fixture not found: {}", path.display()),
         }
     }
+
+    fn bad_input(message: impl Into<String>) -> Self {
+        Self {
+            code: 2,
+            message: message.into(),
+        }
+    }
 }
 
 /// Kills and reaps ffmpeg if dropped before it has exited, so error paths never leak a child.
@@ -116,17 +133,16 @@ fn model_dir() -> PathBuf {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(report) => match serde_json::to_string(&report) {
-            Ok(line) => {
-                println!("{line}");
-                ExitCode::SUCCESS
-            }
-            Err(err) => {
-                eprintln!("mg-asr-bench: failed to serialize metrics: {err}");
-                ExitCode::from(1)
-            }
-        },
+    let cli = Cli::parse();
+    let outcome = match cli.command {
+        BenchCommand::Engine(args) => run_engine_report(&args),
+        BenchCommand::Gates(args) => run_gates_report(&args),
+    };
+    match outcome {
+        Ok((line, code)) => {
+            println!("{line}");
+            code
+        }
         Err(err) => {
             eprintln!("mg-asr-bench: {}", err.message);
             ExitCode::from(err.code)
@@ -134,10 +150,24 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<EngineReport, BenchError> {
-    match cli.command {
-        BenchCommand::Engine(args) => run_engine(&args),
-    }
+fn run_engine_report(args: &EngineArgs) -> Result<(String, ExitCode), BenchError> {
+    let report = run_engine(args)?;
+    let line = serde_json::to_string(&report)
+        .map_err(|err| BenchError::other(format!("failed to serialize metrics: {err}")))?;
+    Ok((line, ExitCode::SUCCESS))
+}
+
+fn run_gates_report(args: &GatesArgs) -> Result<(String, ExitCode), BenchError> {
+    let report = evaluate_scenario_file(&args.scenario)
+        .map_err(|err| BenchError::bad_input(err.to_string()))?;
+    let line = report_to_json(&report)
+        .map_err(|err| BenchError::other(format!("failed to serialize gate report: {err}")))?;
+    let code = if report.pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    };
+    Ok((line, code))
 }
 
 fn run_engine(args: &EngineArgs) -> Result<EngineReport, BenchError> {

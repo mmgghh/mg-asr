@@ -8,6 +8,7 @@ description = "Benchmark helper binary and reusable metric functions for mg-asr.
 
 [dependencies]
 tinyasr.workspace = true
+mg-asr-punct-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
