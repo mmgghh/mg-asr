@@ -101,15 +101,24 @@ mg-asr doctor [--json]
 
 ### `--debug-transcripts`
 
-`--debug-transcripts` is a global opt-in flag for CLI and daemon invocations:
+`--debug-transcripts` is a global opt-in flag for CLI, daemon, and TUI invocations:
 
 ```bash
 mg-asr --debug-transcripts file recording.wav --lang en --output out.txt
 mg-asr --debug-transcripts daemon --hidden
+mg-asr --debug-transcripts tui --embedded
+mg-asr --debug-transcripts tui
 ```
 
 - It logs finalized transcript text to **stderr only**, labeled
-  `mg-asr: debug-transcripts ...` with control characters escaped.
+  `mg-asr: debug-transcripts source=file|daemon|tui ...` with control
+  characters, line/paragraph separators, and Unicode format/bidi controls
+  escaped.
+- `--debug-transcripts daemon --ensure` forwards the flag to the detached
+  daemon, but detached stdio is discarded; use a foreground
+  `mg-asr --debug-transcripts daemon --hidden` terminal to observe daemon debug
+  output. Attached TUI runs log the finished events they receive on the TUI's
+  stderr.
 - Without the flag, transcript text never reaches logs, stderr, notifications,
   config, or state files. Explicit stdout/file export, clipboard delivery, and
   TUI display remain the intended transcript destinations.

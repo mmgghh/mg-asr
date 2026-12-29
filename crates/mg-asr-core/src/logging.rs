@@ -12,6 +12,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use unicode_categories::UnicodeCategories;
+
 static DEBUG_TRANSCRIPTS: AtomicBool = AtomicBool::new(false);
 
 /// Enable or disable opt-in debug transcript logging for this process.
@@ -55,7 +57,11 @@ pub fn escape_control_chars(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
+            c if c.is_control()
+                || c.is_other_format()
+                || c.is_separator_line()
+                || c.is_separator_paragraph() =>
+            {
                 use std::fmt::Write as _;
                 let _ = write!(&mut out, "\\u{{{:x}}}", c as u32);
             }
@@ -140,6 +146,10 @@ mod tests {
         assert_eq!(
             escape_control_chars("a\nb\tc\r\u{0007}"),
             "a\\nb\\tc\\r\\u{7}"
+        );
+        assert_eq!(
+            escape_control_chars("a\u{202e}b\u{2028}c\u{2029}d\u{200b}"),
+            "a\\u{202e}b\\u{2028}c\\u{2029}d\\u{200b}"
         );
     }
 

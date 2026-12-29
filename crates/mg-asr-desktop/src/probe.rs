@@ -298,7 +298,7 @@ pub fn default_token_path_from(
         Some(p) => PathBuf::from(p),
         None => PathBuf::from(home.filter(|s| !s.is_empty())?).join(".local/state"),
     };
-    Some(base.join("mg-asr").join("remote-desktop-restore-token"))
+    Some(base.join("mg-asr").join("remote-desktop.token"))
 }
 
 /// Resolve the default token file path for this process environment.
@@ -586,15 +586,13 @@ mod tests {
         );
         assert_eq!(
             p,
-            Some(PathBuf::from(
-                "/tmp/xdg-state/mg-asr/remote-desktop-restore-token"
-            ))
+            Some(PathBuf::from("/tmp/xdg-state/mg-asr/remote-desktop.token"))
         );
         let p2 = default_token_path_from(None, Some(OsStr::new("/home/u")));
         assert_eq!(
             p2,
             Some(PathBuf::from(
-                "/home/u/.local/state/mg-asr/remote-desktop-restore-token"
+                "/home/u/.local/state/mg-asr/remote-desktop.token"
             ))
         );
         assert_eq!(default_token_path_from(None, None), None);

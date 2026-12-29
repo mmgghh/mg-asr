@@ -3,7 +3,9 @@
 //! Redraws happen on key/paste input, on runtime snapshot/events, or on the
 //! 250 ms tick — never via a tight busy-poll loop. Raw mode and the alternate
 //! screen are always restored through an RAII guard, including on error returns
-//! and unwinding panics. Nothing transcript-related is written to stdout/stderr.
+//! and unwinding panics. Nothing transcript-related is written to stdout/stderr
+//! unless the explicit global `--debug-transcripts` flag is enabled (finished
+//! events are then logged to stderr by `mg_asr_core::logging`).
 
 use std::io;
 use std::sync::Arc;

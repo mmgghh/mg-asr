@@ -15,6 +15,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mg_asr_core::paths::{MODEL_ASR_FILE, MODEL_VAD_FILE};
@@ -50,6 +51,10 @@ pub const REQUIRED_DOCTOR_KEYS: [&str; 14] = [
 
 const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
+/// At most one detached portal probe may be in flight; if a pathological bus
+/// hangs the blocking connection setup past our timeout, repeated Doctor calls
+/// report timeout instead of accumulating leaked threads.
+static PORTAL_PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 fn non_empty_env(key: &str) -> Option<String> {
     env::var(key)
@@ -141,6 +146,12 @@ fn probe_portal(has_display: bool) -> (&'static str, bool) {
     if !has_display {
         return ("headless", false);
     }
+    if PORTAL_PROBE_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return ("timeout", false);
+    }
     // Run the bounded DBus-daemon query on a dedicated thread so `Doctor` never
     // panics or blocks if called from inside the daemon's Tokio runtime or a
     // misbehaving bus connection hangs during handshake.
@@ -148,9 +159,12 @@ fn probe_portal(has_display: bool) -> (&'static str, bool) {
     let spawned = std::thread::Builder::new()
         .name("mg-asr-doctor-portal".to_owned())
         .spawn(move || {
-            let _ = tx.send(probe_portal_blocking());
+            let result = probe_portal_blocking();
+            PORTAL_PROBE_IN_FLIGHT.store(false, Ordering::SeqCst);
+            let _ = tx.send(result);
         });
     if spawned.is_err() {
+        PORTAL_PROBE_IN_FLIGHT.store(false, Ordering::SeqCst);
         return ("unavailable", false);
     }
     rx.recv_timeout(PORTAL_PROBE_TIMEOUT + Duration::from_millis(400))

@@ -26,8 +26,9 @@ is claimed as passed; see [docs/desktop-support.md](docs/desktop-support.md) and
 - Clipboard delivery by default (`wl-copy`/`xclip`); opt-in auto-paste sends
   Ctrl+V to the focused window using the RemoteDesktop portal (Wayland) or
   `xdotool` (X11), and always keeps the clipboard copy as fallback.
-- English deterministic normalization + fast insert-only punctuation; optional
-  asynchronous Persian normalization + neural punctuation pack.
+- English deterministic normalization + fast insert-only punctuation; automatic
+  deterministic Persian normalization + optional asynchronous neural punctuation
+  pack.
 - Immutable raw words are always preserved; post-processing layers are derived
   and can fail or be disabled without losing raw text.
 - Privacy-first: no hidden transcript history, no transcript in logs,
@@ -216,8 +217,10 @@ and error messages are payload-free. See [docs/privacy.md](docs/privacy.md).
   `mg-asr-models-fa-punctuation` and ensure `mg-asr-fa-punct` is on `PATH` or
   `MG_ASR_FA_PUNCT_WORKER` points to it.
 - Need transcript diagnostics? Pass global `--debug-transcripts`; transcript text
-  is then printed to stderr only for that invocation (never to notifications,
-  config, state, or files unless an explicit export action writes it).
+  is then printed to stderr only for that invocation (file, daemon, and TUI;
+  detached `--ensure` daemon discards stdio, so run a foreground daemon to see
+  its debug logs — never notifications, config, state, or files unless an
+  explicit export action writes it).
 
 See [docs/usage.md](docs/usage.md), [docs/desktop-support.md](docs/desktop-support.md),
 and [docs/privacy.md](docs/privacy.md).

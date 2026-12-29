@@ -760,12 +760,15 @@ impl DaemonService {
             return Err("no finished transcript text available to copy".to_owned());
         }
         // CopyLast ALWAYS uses the clipboard sink only — never auto-paste.
-        let result = self.inner.clipboard.copy(&text);
-        let status_result = result
-            .clone()
+        // Return only the sanitized error so a helper/sink cannot leak
+        // transcript prefixes/suffixes over D-Bus or into CLI/TUI status.
+        let result = self
+            .inner
+            .clipboard
+            .copy(&text)
             .map_err(|err| sanitize_error_detail(&err, Some(&text)));
         *lock(&self.inner.last_copy_last_status) =
-            Some(DeliveryStatusInfo::clipboard_only_copy(&status_result));
+            Some(DeliveryStatusInfo::clipboard_only_copy(&result));
         result
     }
 

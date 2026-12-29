@@ -29,7 +29,7 @@ use tokio::time::timeout;
     after_help = "EXIT CODES:\n  0  keyboard-only session started and Ctrl+V was sent (also passes if backend issues no persistent token; see token_persisted)\n  1  probe failed: denied/cancelled, timeout, unsupported, portal unavailable, keyboard not granted, or Ctrl+V failed\n  2  command-line usage error\n\nUSAGE NOTES:\n  - Prepare clipboard first, e.g.: printf '%s' 'mg-asr-paste-probe-OK' | wl-copy  (or xclip -selection clipboard)\n  - Open a scratch GUI text editor (gnome-text-editor, kate, etc.), not a password field.\n  - Ctrl+V targets the focused window; many terminals expect Ctrl+Shift+V instead of Ctrl+V.\n  - Restore token values are never printed or logged; cross-restart/reboot persistence is verified by re-running.\n  - Prompt count seen by the user must be recorded in bench/results/phase0-desktop-matrix.md."
 )]
 struct Args {
-    /// Restore token file path (default: $XDG_STATE_HOME/mg-asr/remote-desktop-restore-token).
+    /// Restore token file path (default: $XDG_STATE_HOME/mg-asr/remote-desktop.token).
     #[arg(long)]
     token_path: Option<PathBuf>,
 

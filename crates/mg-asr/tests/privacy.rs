@@ -826,6 +826,73 @@ fn daemon_debug_transcripts_logs_only_to_stderr() {
 }
 
 #[test]
+fn ensure_daemon_forwards_debug_transcripts_to_detached_daemon() {
+    let fx = DaemonFixture::new();
+    let output = fx
+        .base_command()
+        .args(["--debug-transcripts", "daemon", "--ensure"])
+        .output()
+        .expect("run daemon --ensure");
+    assert!(
+        output.status.success(),
+        "daemon --ensure failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "daemon --ensure stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let conn = zbus::blocking::connection::Builder::address(fx.bus.address.as_str())
+        .expect("connect private bus")
+        .method_timeout(Duration::from_secs(5))
+        .build()
+        .expect("build bus connection");
+    let bus_proxy = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    )
+    .expect("dbus proxy");
+    let owner: String = bus_proxy
+        .call("GetNameOwner", &(SERVICE_NAME,))
+        .expect("daemon name owner");
+    let pid: u32 = bus_proxy
+        .call("GetConnectionUnixProcessID", &(owner.as_str(),))
+        .expect("daemon pid");
+    let cmdline = fs::read(format!("/proc/{pid}/cmdline")).expect("read daemon cmdline");
+    let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+    assert!(
+        cmdline.contains("--debug-transcripts"),
+        "detached daemon did not receive --debug-transcripts: {cmdline}"
+    );
+    assert!(
+        cmdline.contains(" daemon"),
+        "detached process is not the daemon: {cmdline}"
+    );
+
+    let _ = StdCommand::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Path::new(&format!("/proc/{pid}")).exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if Path::new(&format!("/proc/{pid}")).exists() {
+        let _ = StdCommand::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+#[test]
 fn daemon_secret_config_values_never_reach_doctor_or_logs() {
     let fx = DaemonFixture::new();
     let cfg_dir = fx.root.join("xdg-config/mg-asr");

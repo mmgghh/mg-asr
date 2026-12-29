@@ -104,7 +104,11 @@ pub fn connect_or_ensure_client() -> Result<DbusClient, String> {
         );
     }
 
-    let mut ensure_child = spawn_detached(&["daemon", "--ensure"]).map_err(|err| {
+    let mut ensure_args = vec!["daemon", "--ensure"];
+    if mg_asr_core::logging::debug_transcripts_enabled() {
+        ensure_args.push("--debug-transcripts");
+    }
+    let mut ensure_child = spawn_detached(&ensure_args).map_err(|err| {
         format!(
             "mg-asr daemon is not running and launching `mg-asr daemon --ensure` failed ({err}); start the daemon manually with `mg-asr daemon --hidden`"
         )
@@ -139,11 +143,14 @@ pub fn connect_or_ensure_client() -> Result<DbusClient, String> {
 /// `mg-asr daemon --ensure`: single-flight ready daemon on session bus.
 ///
 /// - If the name is already owned and `GetSnapshot` answers, exits 0 immediately.
-/// - Otherwise spawns `mg-asr daemon [--hidden]` detached with null stdio (never
-///   `--ensure`, so there is no recursive loop) and waits until it serves D-Bus.
+/// - Otherwise spawns `mg-asr daemon [--hidden] [--debug-transcripts]` detached
+///   with null stdio (never `--ensure`, so there is no recursive loop) and waits
+///   until it serves D-Bus. Detached daemon stderr is intentionally discarded;
+///   run `mg-asr --debug-transcripts daemon --hidden` in a foreground terminal
+///   to observe debug transcript output.
 /// - Concurrent racers are safe because each daemon requests `org.mgasr.MgAsr` with
 ///   `DoNotQueue` and exits 0 on `NameTaken` before touching config/models/shortcuts.
-pub fn ensure_daemon(args: &DaemonArgs) -> Result<(), String> {
+pub fn ensure_daemon(args: &DaemonArgs, debug_transcripts: bool) -> Result<(), String> {
     if !session_bus_reachable() {
         return Err(
             "cannot ensure mg-asr daemon: session D-Bus is not reachable (check DBUS_SESSION_BUS_ADDRESS or run inside a graphical/session-bus environment)"
@@ -168,10 +175,7 @@ pub fn ensure_daemon(args: &DaemonArgs) -> Result<(), String> {
         );
     }
 
-    let mut daemon_args: Vec<&str> = vec!["daemon"];
-    if args.hidden {
-        daemon_args.push("--hidden");
-    }
+    let daemon_args = daemon_spawn_args(args.hidden, debug_transcripts);
     let mut child = spawn_detached(&daemon_args).map_err(|err| {
         format!(
             "failed to launch `mg-asr daemon` detached: {err}; run `mg-asr daemon --hidden` in a terminal"
@@ -199,6 +203,17 @@ pub fn ensure_daemon(args: &DaemonArgs) -> Result<(), String> {
         }
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+fn daemon_spawn_args(hidden: bool, debug_transcripts: bool) -> Vec<&'static str> {
+    let mut args = vec!["daemon"];
+    if hidden {
+        args.push("--hidden");
+    }
+    if debug_transcripts {
+        args.push("--debug-transcripts");
+    }
+    args
 }
 
 fn spawn_detached(args: &[&str]) -> Result<Child, String> {
@@ -434,6 +449,20 @@ mod tests {
         assert!(text.contains("phase: finished"));
         assert!(text.contains("language: fa"));
         assert!(!text.contains("SECRET"));
+    }
+
+    #[test]
+    fn daemon_spawn_args_forwards_hidden_and_debug_transcripts() {
+        assert_eq!(daemon_spawn_args(false, false), vec!["daemon"]);
+        assert_eq!(daemon_spawn_args(true, false), vec!["daemon", "--hidden"]);
+        assert_eq!(
+            daemon_spawn_args(false, true),
+            vec!["daemon", "--debug-transcripts"]
+        );
+        assert_eq!(
+            daemon_spawn_args(true, true),
+            vec!["daemon", "--hidden", "--debug-transcripts"]
+        );
     }
 
     struct StubService;

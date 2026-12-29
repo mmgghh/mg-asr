@@ -10,7 +10,7 @@ use crate::cli::{DaemonArgs, DoctorArgs};
 /// and optional systemd user units can safely coexist.
 pub fn run_daemon_cmd(args: &DaemonArgs, debug_transcripts: bool) -> Result<(), String> {
     if args.ensure {
-        return crate::commands::ensure_daemon(args);
+        return crate::commands::ensure_daemon(args, debug_transcripts);
     }
     let options = DaemonOptions {
         hidden: args.hidden,

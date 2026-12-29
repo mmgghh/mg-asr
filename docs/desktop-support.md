@@ -7,8 +7,7 @@ recorded controller waiver R20.** **No Phase 0 desktop gate, Phase 4 release
 gate, or hardware/Bluetooth check is claimed as passed.** The detailed
 four-session probe matrix and blocker register live in
 `bench/results/phase0-desktop-matrix.md`; hardware/Bluetooth procedures and
-`NOT RUN` result records live in `tools/probes/bluetooth-audio-check.md` and
-`bench/results/phase0.md`.
+`NOT RUN` result records live in `tools/probes/bluetooth-audio-check.md`.
 
 Authoritative targets (all release-blocking once gate evidence is produced):
 
@@ -91,7 +90,7 @@ gate cells above.
 - **Wayland auto-paste** uses a keyboard-only RemoteDesktop portal session
   (`DeviceType::Keyboard` only) with first-use consent. A restore token enables
   repeat use; it is stored at
-  `$XDG_STATE_HOME/mg-asr/remote-desktop-restore-token` mode `0600` in a `0700`
+  `$XDG_STATE_HOME/mg-asr/remote-desktop.token` mode `0600` in a `0700`
   directory, atomically rotated, treated as a sensitive credential, never logged,
   serialized to Doctor, or formatted in `Debug`. If the token is missing,
   corrupt, rejected, or not re-issued, at most one fresh consent flow is attempted

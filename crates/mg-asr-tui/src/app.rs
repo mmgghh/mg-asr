@@ -2,8 +2,10 @@
 //!
 //! `AppState` knows only `mg-asr-core` contracts (`TuiClient`, snapshots, input
 //! devices). It never touches terminals, audio devices, or engines directly and
-//! never writes to standard output/error or any log. Its `Debug` implementation
-//! is redacted so transcript text and status payloads never appear in diagnostics.
+//! never writes to standard output/error or any log itself; opt-in
+//! `--debug-transcripts` logging for finished transcript events is delegated to
+//! `mg_asr_core::logging` (stderr only). Its `Debug` implementation is redacted
+//! so transcript text and status payloads never appear in diagnostics.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -362,11 +364,16 @@ impl AppState {
 
     /// Apply a `RuntimeEvent` from `TuiClient::subscribe`.
     ///
-    /// Never logs or formats the `Finished` text payload; refreshes snapshot from client.
+    /// Never logs or formats the `Finished` text payload by default; only the
+    /// explicit global `--debug-transcripts` logger may emit it to stderr via
+    /// `mg_asr_core::logging`. Refreshes snapshot from client.
     pub fn apply_event(&mut self, event: RuntimeEvent, client: &dyn TuiClient) {
         match event {
             RuntimeEvent::Snapshot(snapshot) => self.apply_snapshot(snapshot),
-            RuntimeEvent::Finished { .. } => self.refresh_from_client(client),
+            RuntimeEvent::Finished { text, .. } => {
+                mg_asr_core::logging::log_debug_transcript_if_enabled("tui", &text);
+                self.refresh_from_client(client);
+            }
             RuntimeEvent::Error(message) => {
                 self.refresh_from_client(client);
                 self.set_status(StatusKind::Error, message);

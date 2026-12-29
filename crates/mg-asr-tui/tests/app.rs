@@ -742,7 +742,8 @@ fn runtime_events_drive_app_state_transitions() {
     assert_eq!(app.phase(), SessionPhase::Listening);
     assert_eq!(app.snapshot.partial_text, "دنیا");
 
-    // Finished event refreshes snapshot from client (and ignores embedded text payload safely).
+    // Finished event refreshes snapshot from client and does not log the payload
+    // unless the explicit debug-transcripts flag is enabled.
     let finished_snap = SessionSnapshot {
         phase: SessionPhase::Finished,
         language: Some(Language::Fa),
@@ -1130,4 +1131,68 @@ fn persian_punctuation_toggle_gates_on_pack_and_applies_to_next_start() {
     let requests = client.start_requests();
     assert_eq!(requests.len(), 2);
     assert!(!requests[1].postproc.persian_punctuation);
+}
+
+#[test]
+fn debug_transcripts_logs_tui_finished_event_to_stderr_only_when_enabled() {
+    const TUI_DEBUG_SENTINEL: &str = "DEBUG_TUI_TRANSCRIPT_SENTINEL_5A77";
+    let child_mode = std::env::var("MG_ASR_TUI_DEBUG_CHILD").ok();
+    if let Some(mode) = child_mode {
+        if mode == "on" {
+            mg_asr_core::logging::set_debug_transcripts(true);
+        }
+        let client = FakeClient::default();
+        let mut app = AppState::new();
+        client.set_snapshot(SessionSnapshot {
+            phase: SessionPhase::Finished,
+            processed_text: "visible snapshot text".to_owned(),
+            ..SessionSnapshot::default()
+        });
+        app.apply_event(
+            RuntimeEvent::Finished {
+                text: TUI_DEBUG_SENTINEL.to_owned(),
+                delivery: DeliveryIntent::None,
+            },
+            &client,
+        );
+        return;
+    }
+
+    for (mode, should_log) in [("off", false), ("on", true)] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "debug_transcripts_logs_tui_finished_event_to_stderr_only_when_enabled",
+                "--nocapture",
+            ])
+            .env("MG_ASR_TUI_DEBUG_CHILD", mode)
+            .output()
+            .expect("run TUI debug-log child test");
+        assert!(
+            output.status.success(),
+            "child mode {mode} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stdout.contains(TUI_DEBUG_SENTINEL),
+            "debug transcript leaked to stdout ({mode}): {stdout}"
+        );
+        if should_log {
+            assert!(
+                stderr.contains(TUI_DEBUG_SENTINEL),
+                "enabled TUI debug logging missing stderr sentinel: {stderr}"
+            );
+            assert!(
+                stderr.contains("debug-transcripts source=tui"),
+                "enabled TUI debug logging missing label: {stderr}"
+            );
+        } else {
+            assert!(
+                !stderr.contains(TUI_DEBUG_SENTINEL),
+                "disabled TUI debug logging leaked sentinel: {stderr}"
+            );
+        }
+    }
 }

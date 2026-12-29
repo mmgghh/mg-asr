@@ -368,7 +368,7 @@ Run §4.0 steps 1–5 (including systemd transient env check) in a GNOME Wayland
    - Verify modes without printing token content:
      ```bash
      STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/mg-asr"
-     stat -c '%a %n' "$STATE_DIR" "$STATE_DIR/remote-desktop-restore-token"
+     stat -c '%a %n' "$STATE_DIR" "$STATE_DIR/remote-desktop.token"
      # Expected: 700 on directory, 600 on file.
      ```
    - **Run 2 — restore across process (daemon-equivalent) restart** (same login session, new process):
@@ -500,7 +500,7 @@ installed the desktop file into `~/.local/share/applications`.
    - `shortcut_actions_match_contract`: exact IDs `toggle`, `toggle-en`, `toggle-fa` and `APP_ID=org.mgasr.MgAsr`.
    - `persist_mode_is_two`: `PersistMode::ExplicitlyRevoked` numeric value `2`; keyboard-only bitflag contains `Keyboard`.
    - `ctrl_v_sequences_press_and_release_exactly_once`: keysym sequence `(0xFFE3 down, 0x0076 down, 0x0076 up, 0xFFE3 up)` and evdev fallback `(29 down, 47 down, 47 up, 29 up)` — Ctrl pressed before `V` and released after `V`, each once.
-   - `default_token_path_prefers_xdg_state_home`: `$XDG_STATE_HOME/mg-asr/remote-desktop-restore-token`, `$HOME/.local/state/...` fallback, `None` when both unset.
+   - `default_token_path_prefers_xdg_state_home`: `$XDG_STATE_HOME/mg-asr/remote-desktop.token`, `$HOME/.local/state/...` fallback, `None` when both unset.
    - `token_roundtrip_modes_redaction_and_atomic_rotation`: writes into `0700` dir, file mode `0600` (`stat` verified via `metadata`), rotates token atomically, leaves no `.tmp` files, tightens `0755` `mg-asr` dir back to `0700`, `Debug` formatting is `RestoreToken(<redacted>)` (never leaks token string).
    - `corrupt_or_symlink_tokens_are_ignored_without_error`: missing → `Missing`; empty, whitespace-only, interior newline, NUL byte, and 5000-byte oversized files and symlinks → `InvalidIgnored` (caller proceeds to at most one fresh consent, never loops); oversized file read is bounded by `.take(MAX_TOKEN_BYTES + 1)`.
    - `error_classification_maps_common_portal_cases`: `ResponseError::Cancelled`/`PortalError::NotAllowed` → `denied_or_cancelled`, `RequiresVersion`/`InterfaceNotFound` → `unsupported`, `Address`/`ServiceUnknown` → `portal_unavailable`.

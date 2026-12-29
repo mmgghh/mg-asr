@@ -276,6 +276,23 @@ impl ClipboardSink for FakeClipboard {
     }
 }
 
+/// Hostile clipboard sink that echoes transcript fragments in its error string,
+/// used to verify `CopyLast` returns only a sanitized bounded diagnostic.
+struct EchoFailingClipboard;
+
+impl ClipboardSink for EchoFailingClipboard {
+    fn copy(&self, text: &str) -> Result<(), String> {
+        let prefix: String = text.chars().take(8).collect();
+        let suffix: String = {
+            let reversed: Vec<char> = text.chars().rev().take(8).collect();
+            reversed.into_iter().rev().collect()
+        };
+        Err(format!(
+            "clipboard helper echoed prefix={prefix} full={text} suffix={suffix}"
+        ))
+    }
+}
+
 struct CountingPaste {
     calls: Arc<AtomicUsize>,
     events: Arc<Mutex<Vec<&'static str>>>,
@@ -1871,6 +1888,40 @@ fn daemon_service_hooks_honor_finished_intent_outcome_and_copy_last() {
         "doctor leaked transcript: {doctor}"
     );
 
+    service.shutdown();
+}
+
+#[test]
+fn daemon_service_copy_last_redacts_clipboard_sink_error_fragments() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut opts = base_service_options(temp.path());
+    opts.clipboard = Some(Arc::new(EchoFailingClipboard));
+    let service = DaemonService::new(opts);
+
+    run_shortcut_like_session(&service);
+    let err = service
+        .copy_last()
+        .expect_err("hostile clipboard sink must fail CopyLast");
+    assert!(
+        !err.contains(SERVICE_WORD) && !err.contains("sentinel") && !err.contains("inelword"),
+        "CopyLast error leaked transcript fragments: {err}"
+    );
+    assert!(
+        !err.trim().is_empty(),
+        "CopyLast must return a bounded diagnostic"
+    );
+    let status = service
+        .last_delivery_status()
+        .expect("last delivery status after CopyLast failure");
+    assert!(
+        !format!("{status:?}").contains(SERVICE_WORD),
+        "delivery status leaked transcript: {status:?}"
+    );
+    let doctor = service.doctor_json();
+    assert!(
+        !doctor.contains(SERVICE_WORD) && !doctor.contains("inelword"),
+        "doctor leaked transcript fragments: {doctor}"
+    );
     service.shutdown();
 }
 

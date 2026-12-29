@@ -12,9 +12,9 @@
   when an explicit API client requests the session snapshot JSON
   (`mg-asr status --json`, TUI over D-Bus, `GetSnapshot`).
 - **No transcript in logs by default.** `--debug-transcripts` is opt-in, global
-  (CLI/daemon), and writes transcript text to **stderr only**. Absent that flag,
-  no transcript content reaches stdout/stderr logs, notifications, config, or
-  state files. Human `mg-asr status` never prints transcript text.
+  (CLI/daemon/TUI), and writes transcript text to **stderr only**. Absent that
+  flag, no transcript content reaches stdout/stderr logs, notifications, config,
+  or state files. Human `mg-asr status` never prints transcript text.
 - **Payload-free crashes and errors.** The binaries install a startup panic hook
   that prints only thread name and source location — never the panic payload
   (which could contain caught third-party transcript text). Error strings use
@@ -34,7 +34,7 @@
 | Path | Contents | Privacy notes |
 |---|---|---|
 | `$XDG_CONFIG_HOME/mg-asr/config.toml` (default `~/.config/mg-asr/config.toml`) | Non-secret settings: language, push-to-talk, engine threads/beam/low_cpu, post-processing flags, delivery `auto_paste`, input device IDs, shortcut triggers, non-secret provider base URL/model placeholders | Never transcript text; never API keys or tokens. Unknown keys are ignored with key-path-only warnings (never values) and dropped on next save. |
-| `$XDG_STATE_HOME/mg-asr/` (default `~/.local/state/mg-asr/`), mode `0700` | Wayland RemoteDesktop restore token: `remote-desktop-restore-token`, mode `0600` | The token is a sensitive capability credential (not transcript text). It is atomically rotated, never logged, never in Doctor JSON, never in config, and redacted from `Debug`. No transcript history or session state is stored here. |
+| `$XDG_STATE_HOME/mg-asr/` (default `~/.local/state/mg-asr/`), mode `0700` | Wayland RemoteDesktop restore token: `remote-desktop.token`, mode `0600` | The token is a sensitive capability credential (not transcript text). It is atomically rotated, never logged, never in Doctor JSON, never in config, and redacted from `Debug`. No transcript history or session state is stored here. |
 | `$XDG_DATA_HOME/mg-asr/models/` (default `~/.local/share/mg-asr/models/`) | Optional user-installed model packs (TinyASR/VAD, English/Persian punctuation) | Model binaries only; no transcript or user data. System models live in `/usr/share/mg-asr/models` and `/usr/local/share/tinyasr/models`; `MG_ASR_MODEL_DIR` can override. Models are never downloaded at runtime. |
 | Clipboard | The most recently delivered/copied transcript text | The clipboard is a shared desktop destination readable by other applications (and clipboard managers may keep history). mg-asr always passes clipboard text on helper stdin, never argv, so it is not visible in process listings. Clear it as described below. |
 | Explicit exports (`--output PATH`, TUI Save) | Transcript text in the user-chosen file | Only written on explicit export action; temp file cleanup happens on failure. Delete the file to remove the saved transcript. |
@@ -51,13 +51,23 @@ with no implicit transcript upload. Runtime model downloads are never performed.
 ```bash
 mg-asr --debug-transcripts file audio.wav --lang en --output out.txt
 mg-asr --debug-transcripts daemon --hidden
+mg-asr --debug-transcripts tui --embedded
+mg-asr --debug-transcripts tui
 ```
 
 When enabled, finalized transcript text is logged to stderr as
-`mg-asr: debug-transcripts source=file|daemon chars=N text=...` with control
-characters escaped to one line. It is never written to notifications, config,
-state, or stdout by the debug logger. Without the flag (the default), debugging
-diagnostics contain only state, latency, and error-code style messages.
+`mg-asr: debug-transcripts source=file|daemon|tui chars=N text=...` with control
+characters, line/paragraph separators, and Unicode format/bidi controls escaped
+to one line. It is never written to notifications, config, state, or stdout by
+the debug logger. Without the flag (the default), debugging diagnostics contain
+only state, latency, and error-code style messages.
+
+For TUI runs, `tui` events are logged by the TUI process itself (including
+attached TUI sessions, which receive finished events from the daemon). The
+detached daemon started by `daemon --ensure`/autostart has its stdio discarded,
+so even when the flag is forwarded its logs are not visible; run a foreground
+`mg-asr --debug-transcripts daemon --hidden` in a terminal when you need to
+observe daemon debug output.
 
 ## How to clear clipboard, pack, and token
 
@@ -94,7 +104,7 @@ enabled Persian session; removing the package/model directory removes the pack.
 asks for consent again, up to one prompt per attempt):
 
 ```bash
-rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/mg-asr/remote-desktop-restore-token"
+rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/mg-asr/remote-desktop.token"
 ```
 
 Desktop portal permission state for `org.mgasr.MgAsr` is managed by the desktop
