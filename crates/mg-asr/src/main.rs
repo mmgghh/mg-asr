@@ -1,4 +1,5 @@
 mod cli;
+mod commands;
 mod daemon_cmd;
 mod export;
 mod file_cmd;
@@ -34,6 +35,11 @@ fn run_command(command: Option<Commands>) -> Result<(), String> {
         Some(Commands::File(args)) => file_cmd::run(&args),
         Some(Commands::Tui(args)) => tui_cmd::run(&args),
         Some(Commands::Daemon(args)) => daemon_cmd::run_daemon_cmd(&args),
+        Some(Commands::Toggle(args)) => commands::toggle(&args),
+        Some(Commands::Stop) => commands::stop(),
+        Some(Commands::Cancel) => commands::cancel(),
+        Some(Commands::Status(args)) => commands::status(&args),
+        Some(Commands::Devices(args)) => commands::devices(&args),
         Some(Commands::Doctor(args)) => daemon_cmd::run_doctor_cmd(&args),
     }
 }

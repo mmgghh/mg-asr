@@ -346,30 +346,8 @@ pub trait DeliveryNotifier: Send + Sync {
 }
 
 fn notice_for_outcome(outcome: &DeliveryOutcome) -> DeliveryNotice {
-    match outcome {
-        DeliveryOutcome::Copied => DeliveryNotice {
-            title: "mg-asr".to_owned(),
-            body: "Transcript copied to clipboard.".to_owned(),
-            is_error: false,
-        },
-        DeliveryOutcome::CopiedAndPasted => DeliveryNotice {
-            title: "mg-asr".to_owned(),
-            body: "Copied to clipboard and sent Ctrl+V to the focused window.".to_owned(),
-            is_error: false,
-        },
-        DeliveryOutcome::CopiedPasteFailed(_) => DeliveryNotice {
-            title: "mg-asr — paste manually".to_owned(),
-            body: "Copied to clipboard, but auto-paste failed. Press Ctrl+V to paste manually."
-                .to_owned(),
-            is_error: true,
-        },
-        DeliveryOutcome::CopyFailed(_) => DeliveryNotice {
-            title: "mg-asr — clipboard error".to_owned(),
-            body: "Clipboard copy failed. Open mg-asr TUI to copy or export the transcript explicitly."
-                .to_owned(),
-            is_error: true,
-        },
-    }
+    // Delegate to Task 3.5 fixed-string notification builders (never include detail).
+    crate::notifications::for_delivery_outcome(outcome)
 }
 
 /// Production [`DeliveryHooks`] backed by a shared [`DeliveryManager`].

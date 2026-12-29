@@ -20,10 +20,20 @@ pub struct Cli {
 pub enum Commands {
     /// Transcribe an audio file and export text or JSON.
     File(FileArgs),
-    /// Open the interactive TUI dashboard.
+    /// Open the interactive TUI dashboard (default attaches to daemon over D-Bus).
     Tui(TuiArgs),
     /// Run the resident D-Bus daemon (never opens a window or TUI).
     Daemon(DaemonArgs),
+    /// Toggle dictation in the daemon (starts if idle, stops if listening; never opens a TUI).
+    Toggle(ToggleArgs),
+    /// Stop the active daemon dictation and finalize delivery (never opens a TUI).
+    Stop,
+    /// Discard and cancel the active daemon dictation (never opens a TUI).
+    Cancel,
+    /// Show concise daemon session status (never prints transcript text).
+    Status(StatusArgs),
+    /// List available audio input devices from the daemon.
+    Devices(DevicesArgs),
     /// Print desktop/audio/model capability diagnostics as JSON.
     Doctor(DoctorArgs),
 }
@@ -33,11 +43,36 @@ pub struct DaemonArgs {
     /// Autostart/background mode hint (daemon never displays UI either way).
     #[arg(long)]
     pub hidden: bool,
+
+    /// Ensure a single daemon is running detached and ready, then exit 0.
+    #[arg(long)]
+    pub ensure: bool,
+}
+
+#[derive(Debug, Args, Default)]
+pub struct ToggleArgs {
+    /// Session language when starting (`en` or `fa`); omitted uses persisted last-used language.
+    #[arg(long, value_enum, value_name = "en|fa")]
+    pub lang: Option<LanguageArg>,
+}
+
+#[derive(Debug, Args, Default)]
+pub struct StatusArgs {
+    /// Print full `SessionSnapshot` JSON (explicit JSON output for scripts).
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args, Default)]
+pub struct DevicesArgs {
+    /// Print input devices as a JSON array.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args, Default)]
 pub struct DoctorArgs {
-    /// Emit JSON (accepted for forward compatibility; output is JSON by default).
+    /// Emit JSON (`Doctor` output is JSON by default as well).
     #[arg(long)]
     pub json: bool,
 }
@@ -87,7 +122,7 @@ pub struct TuiArgs {
     #[arg(long)]
     pub embedded: bool,
 
-    /// Initial session language for embedded TUI (`--lang en|fa`).
+    /// Initial session language (`--lang en|fa`; draft override in attached mode).
     #[arg(long, value_enum, value_name = "en|fa")]
     pub lang: Option<LanguageArg>,
 

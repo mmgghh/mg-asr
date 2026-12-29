@@ -1,9 +1,9 @@
-//! `mg-asr tui --embedded` wiring: constructs engine, post-processing resources,
-//! session runtime, clipboard/export handlers, and the embedded `TuiClient`
-//! (`mg_asr_session::EmbeddedClient`).
-//!
-//! Bare `mg-asr` / `mg-asr tui` without `--embedded` remain a clear placeholder
-//! until the D-Bus daemon client lands in Task 3.5.
+//! TUI entry wiring:
+//! - `mg-asr tui --embedded`: standalone Phase 2 embedded TUI (own `RuntimeHandle`,
+//!   `mg_asr_session::EmbeddedClient`, no daemon or D-Bus required).
+//! - Bare `mg-asr` / `mg-asr tui` (Task 3.5): attached TUI over D-Bus via desktop
+//!   `mg_asr_desktop::DbusClient`. Starts/ensures the daemon BEFORE raw mode is
+//!   enabled, `q` only detaches, `d` cancels, and quitting leaves daemon running.
 
 use std::sync::Arc;
 
@@ -30,10 +30,7 @@ const EMBED_THREADS: u16 = 4;
 /// Entry point for `mg-asr tui [--embedded]` and bare `mg-asr`.
 pub fn run(args: &TuiArgs) -> Result<(), String> {
     if !args.embedded {
-        return Err(
-            "attaching `mg-asr tui` to a daemon requires the D-Bus client (Task 3.5); run `mg-asr tui --embedded` for standalone TUI or `mg-asr file` to transcribe a file"
-                .to_owned(),
-        );
+        return run_attached(args);
     }
 
     let env_backend = backend_env_value()?;
@@ -93,6 +90,74 @@ pub fn run(args: &TuiArgs) -> Result<(), String> {
 
     // Runs the TUI loop; on return `client` drops, shutting down runtime, capture and engine.
     mg_asr_tui::run(client.as_ref(), app)
+}
+
+/// Attached TUI (`mg-asr` / `mg-asr tui`): connects to daemon over D-Bus first (never
+/// entering raw mode until the client is ensured), uses `AppMode::Attached` so `q`
+/// only detaches, and leaves the daemon running on quit.
+fn run_attached(args: &TuiArgs) -> Result<(), String> {
+    let client = crate::commands::connect_or_ensure_client()?;
+
+    // Local clipboard sink honors the TUI's selected Raw/Processed view for Copy.
+    let (clipboard_sink, clipboard_unavailable_reason) = match system_clipboard() {
+        Ok(sink) => (Some(sink), None),
+        Err(err) => (None, Some(err.to_string())),
+    };
+
+    let mut app = AppState::with_client(&client, AppMode::Attached);
+    app.language = args.lang.map(Language::from).unwrap_or_else(|| {
+        app.snapshot.language.unwrap_or_else(|| {
+            mg_asr_core::load_config_from(&mg_asr_core::paths::config_path())
+                .map(|(cfg, _)| cfg.general.language)
+                .unwrap_or(Language::En)
+        })
+    });
+    if let Ok(doctor_json) = client.doctor()
+        && let Some(ms) = model_status_from_doctor_json(&doctor_json)
+    {
+        app.model_status = ms;
+    }
+    configure_export_handlers(&mut app, clipboard_sink, clipboard_unavailable_reason);
+
+    mg_asr_tui::run(&client, app)
+}
+
+fn model_status_from_doctor_json(raw: &str) -> Option<ModelStatus> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if !value.is_object() {
+        return None;
+    }
+    let models_available = value
+        .get("models")
+        .and_then(|m| m.get("available"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let asr = if models_available {
+        "available (daemon model dir)".to_owned()
+    } else {
+        "missing on daemon (set MG_ASR_MODEL_DIR)".to_owned()
+    };
+    let postproc = value.get("postproc");
+    let english_loaded = postproc
+        .and_then(|p| p.get("english_loaded"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let english_pack = postproc
+        .and_then(|p| p.get("english_pack_available"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let english_punct = if english_loaded {
+        "available (loaded by daemon)".to_owned()
+    } else if english_pack {
+        "available (pack found on daemon)".to_owned()
+    } else {
+        "unavailable on daemon (English punctuation pack not found)".to_owned()
+    };
+    Some(ModelStatus {
+        asr,
+        english_punct,
+        persian_punct: "not enabled in v1.0 (Task 4.2)".to_owned(),
+    })
 }
 
 /// Wire explicit TUI Save and Copy actions to atomic export and the system clipboard.
@@ -231,11 +296,17 @@ mod tests {
     }
 
     #[test]
-    fn non_embedded_tui_is_a_clear_placeholder_until_task_3_5() {
-        let args = TuiArgs::default();
-        let err = run(&args).expect_err("bare tui is a placeholder until Task 3.5");
-        assert!(err.contains("--embedded"), "unexpected message: {err}");
-        assert!(!err.contains("PANIC"));
+    fn attached_model_status_parses_daemon_doctor_json_without_leaking() {
+        let raw = serde_json::json!({
+            "models": {"available": true, "engine_loaded": false},
+            "postproc": {"english_pack_available": true, "english_loaded": false}
+        })
+        .to_string();
+        let ms = model_status_from_doctor_json(&raw).expect("doctor model status");
+        assert!(ms.asr.contains("daemon"));
+        assert!(ms.english_punct.contains("pack found"));
+        assert!(model_status_from_doctor_json("not json").is_none());
+        assert!(model_status_from_doctor_json("[]").is_none());
     }
 
     #[test]
