@@ -1,0 +1,98 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use mg_asr_core::Language;
+
+/// Top-level `mg-asr` command line.
+#[derive(Debug, Parser)]
+#[command(
+    name = "mg-asr",
+    version,
+    about = "Speech recognition built on TinyASR"
+)]
+pub struct Cli {
+    /// Subcommand to run; without one, `mg-asr` opens the TUI.
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Transcribe an audio file and export text or JSON.
+    File(FileArgs),
+    /// Open the interactive TUI dashboard.
+    Tui(TuiArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct FileArgs {
+    /// Input audio file (decoded to 16 kHz mono PCM with ffmpeg).
+    #[arg(value_name = "AUDIO")]
+    pub audio: PathBuf,
+
+    /// Session recognition language.
+    #[arg(long, value_enum, value_name = "en|fa")]
+    pub lang: LanguageArg,
+
+    /// Write atomically to PATH instead of stdout; `-` writes to stdout.
+    #[arg(long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// Output format.
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+
+    /// Disable post-processing; output equals the raw transcript.
+    #[arg(long)]
+    pub no_postproc: bool,
+
+    /// Recognition backend (overrides MG_ASR_BACKEND; default native).
+    #[arg(long, value_enum)]
+    pub backend: Option<BackendArg>,
+
+    /// CPU threads used for recognition and punctuation.
+    #[arg(long, default_value_t = 4)]
+    pub threads: u16,
+
+    /// Beam width (1 = greedy).
+    #[arg(long, default_value_t = 4)]
+    pub beam: u8,
+
+    /// Enable TinyASR low-CPU recognition mode.
+    #[arg(long)]
+    pub low_cpu: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct TuiArgs {
+    /// Run TUI standalone without attaching to a daemon.
+    #[arg(long)]
+    pub embedded: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LanguageArg {
+    En,
+    Fa,
+}
+
+impl From<LanguageArg> for Language {
+    fn from(value: LanguageArg) -> Self {
+        match value {
+            LanguageArg::En => Self::En,
+            LanguageArg::Fa => Self::Fa,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum BackendArg {
+    Native,
+    Child,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    Text,
+    Json,
+}
