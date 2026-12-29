@@ -124,14 +124,6 @@ impl ShortcutSessionEnv {
     pub fn headless() -> Self {
         Self::default()
     }
-
-    fn backend_label(&self) -> &'static str {
-        match select_backend(self) {
-            ShortcutBackendKind::Portal => BACKEND_PORTAL,
-            ShortcutBackendKind::X11 => BACKEND_X11,
-            ShortcutBackendKind::Unavailable => BACKEND_UNAVAILABLE,
-        }
-    }
 }
 
 fn non_blank(s: &Option<String>) -> bool {
@@ -292,12 +284,16 @@ pub fn spawn_shortcuts(
     config: &ShortcutConfig,
     push_to_talk: bool,
 ) -> Result<(ShortcutRuntime, Receiver<ShortcutCommand>), ShortcutError> {
+    let env = ShortcutSessionEnv::from_env();
+    let shared = initial_shared_for_env(config, push_to_talk, &env);
     spawn_with_runtime_hint(
         config,
         push_to_talk,
-        ShortcutSessionEnv::from_env(),
+        env,
+        shared,
         None,
         Arc::new(AtomicBool::new(false)),
+        None,
     )
 }
 
@@ -308,38 +304,64 @@ pub fn spawn_shortcuts_for_session(
     push_to_talk: bool,
     env: ShortcutSessionEnv,
 ) -> Result<(ShortcutRuntime, Receiver<ShortcutCommand>), ShortcutError> {
+    let shared = initial_shared_for_env(config, push_to_talk, &env);
     spawn_with_runtime_hint(
         config,
         push_to_talk,
         env,
+        shared,
         None,
         Arc::new(AtomicBool::new(false)),
+        None,
     )
 }
 
+fn initial_shared_for_env(
+    config: &ShortcutConfig,
+    push_to_talk: bool,
+    env: &ShortcutSessionEnv,
+) -> Arc<SharedShortcutStatus> {
+    let (label, ptt_supported) = match select_backend(env) {
+        ShortcutBackendKind::Portal => (BACKEND_PORTAL, true),
+        ShortcutBackendKind::X11 => (BACKEND_X11, true),
+        ShortcutBackendKind::Unavailable => (BACKEND_UNAVAILABLE, false),
+    };
+    Arc::new(SharedShortcutStatus::new(
+        config,
+        label,
+        push_to_talk,
+        ptt_supported,
+    ))
+}
+
+/// Spawn a backend writing its live status into `shared` (the exact `Arc` also
+/// read by `Doctor` hooks). Never allocates a separate `SharedShortcutStatus`.
 fn spawn_with_runtime_hint(
     config: &ShortcutConfig,
     push_to_talk: bool,
     env: ShortcutSessionEnv,
+    shared: Arc<SharedShortcutStatus>,
     runtime_handle: Option<Handle>,
     external_stopping: Arc<AtomicBool>,
+    portal_adapter: Option<Arc<dyn portal::PortalAdapter>>,
 ) -> Result<(ShortcutRuntime, Receiver<ShortcutCommand>), ShortcutError> {
     match select_backend(&env) {
         ShortcutBackendKind::Unavailable => Err(ShortcutError::unavailable_with_instructions(
             "no graphical display (WAYLAND_DISPLAY and DISPLAY are unset and session type is not graphical); global shortcuts are unavailable",
         )),
         ShortcutBackendKind::Portal => {
-            let handle = runtime_handle.or_else(|| Handle::try_current().ok());
-            let adapter: Arc<dyn portal::PortalAdapter> = match handle {
-                Some(h) => Arc::new(portal::AshpdPortal::on_runtime(h)),
-                None => Arc::new(portal::AshpdPortal::new()),
+            let adapter: Arc<dyn portal::PortalAdapter> = match portal_adapter {
+                Some(a) => a,
+                None => {
+                    let handle = runtime_handle.or_else(|| Handle::try_current().ok());
+                    match handle {
+                        Some(h) => Arc::new(portal::AshpdPortal::on_runtime(h)),
+                        None => Arc::new(portal::AshpdPortal::new()),
+                    }
+                }
             };
-            let shared = Arc::new(SharedShortcutStatus::new(
-                config,
-                BACKEND_PORTAL,
-                push_to_talk,
-                adapter.supports_release_events(),
-            ));
+            shared.set_backend(BACKEND_PORTAL);
+            shared.set_push_to_talk_capability(push_to_talk, adapter.supports_release_events());
             portal::spawn_portal_shortcuts_with_shared(
                 adapter,
                 config,
@@ -361,12 +383,8 @@ fn spawn_with_runtime_hint(
                         "X11 session selected but DISPLAY is unset or empty",
                     )
                 })?;
-            let shared = Arc::new(SharedShortcutStatus::new(
-                config,
-                BACKEND_X11,
-                push_to_talk,
-                true,
-            ));
+            shared.set_backend(BACKEND_X11);
+            shared.set_push_to_talk_capability(push_to_talk, true);
             x11::spawn_x11_backend(config, push_to_talk, display, shared, external_stopping)
         }
     }
@@ -385,6 +403,7 @@ pub struct DaemonShortcutHooks {
     push_to_talk: bool,
     env: ShortcutSessionEnv,
     runtime_handle: Option<Handle>,
+    portal_adapter: Option<Arc<dyn portal::PortalAdapter>>,
 }
 
 impl DaemonShortcutHooks {
@@ -401,16 +420,10 @@ impl DaemonShortcutHooks {
         env: ShortcutSessionEnv,
         runtime_handle: Option<Handle>,
     ) -> Self {
-        let backend_label = env.backend_label();
-        let ptt_supported = !matches!(backend_label, BACKEND_UNAVAILABLE);
         let (tx, rx) = bounded::<()>(1);
+        let shared = initial_shared_for_env(config, push_to_talk, &env);
         Self {
-            shared: Arc::new(SharedShortcutStatus::new(
-                config,
-                backend_label,
-                push_to_talk,
-                ptt_supported,
-            )),
+            shared,
             stopping: Arc::new(AtomicBool::new(false)),
             bridge_stop_tx: tx,
             bridge_stop_rx: Mutex::new(Some(rx)),
@@ -419,7 +432,15 @@ impl DaemonShortcutHooks {
             push_to_talk,
             env,
             runtime_handle,
+            portal_adapter: None,
         }
+    }
+
+    /// Inject a custom `PortalAdapter` (for tests) instead of constructing
+    /// `AshpdPortal` on the portal path.
+    pub fn with_portal_adapter(mut self, adapter: Arc<dyn portal::PortalAdapter>) -> Self {
+        self.portal_adapter = Some(adapter);
+        self
     }
 
     /// Start background shortcut startup and command bridge on one dedicated thread.
@@ -437,6 +458,7 @@ impl DaemonShortcutHooks {
         let shared = Arc::clone(&self.shared);
         let stopping = Arc::clone(&self.stopping);
         let runtime_handle = self.runtime_handle.clone();
+        let portal_adapter = self.portal_adapter.clone();
 
         let job = ShortcutBridgeJob {
             config,
@@ -447,6 +469,7 @@ impl DaemonShortcutHooks {
             stopping,
             bridge_stop_rx,
             service,
+            portal_adapter,
         };
         let spawned = thread::Builder::new()
             .name("mg-asr-shortcut-bridge".to_owned())
@@ -514,6 +537,7 @@ struct ShortcutBridgeJob {
     stopping: Arc<AtomicBool>,
     bridge_stop_rx: Receiver<()>,
     service: DaemonService,
+    portal_adapter: Option<Arc<dyn portal::PortalAdapter>>,
 }
 
 fn run_daemon_shortcut_bridge(job: ShortcutBridgeJob) {
@@ -526,6 +550,7 @@ fn run_daemon_shortcut_bridge(job: ShortcutBridgeJob) {
         stopping,
         bridge_stop_rx,
         service,
+        portal_adapter,
     } = job;
     if select_backend(&env) == ShortcutBackendKind::Unavailable {
         shared.set_backend(BACKEND_UNAVAILABLE);
@@ -537,8 +562,10 @@ fn run_daemon_shortcut_bridge(job: ShortcutBridgeJob) {
         &config,
         push_to_talk,
         env,
+        Arc::clone(&shared),
         runtime_handle,
         Arc::clone(&stopping),
+        portal_adapter,
     );
 
     let (runtime, cmd_rx) = match spawned {

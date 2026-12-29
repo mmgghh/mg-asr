@@ -1945,6 +1945,272 @@ fn daemon_auto_shortcuts_wayland_missing_portal_serves_and_reports_unavailable()
 }
 
 // ---------------------------------------------------------------------------
+// Regression: DaemonShortcutHooks bridge must feed worker status into Doctor
+// ---------------------------------------------------------------------------
+
+#[test]
+fn daemon_bridge_success_populates_hooks_and_doctor_actual_bindings() {
+    const CHILD_ENV: &str = "MG_ASR_SHORTCUTS_BRIDGE_DOCTOR_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let cfg = ShortcutConfig::default();
+        let wl_env = ShortcutSessionEnv {
+            wayland_display: Some("wayland-test".to_owned()),
+            display: Some(":12399".to_owned()), // must never be grabbed on Wayland
+            xdg_session_type: Some("wayland".to_owned()),
+        };
+        let portal = FakePortalAdapter::with_bind_queue(vec![BindResponse::Triggers(vec![
+            shortcut_info("toggle", "CTRL+ALT+F9"),
+            shortcut_info("toggle-en", "SUPER+7"),
+            shortcut_info("toggle-fa", "ALT+SHIFT+K"),
+        ])]);
+
+        let hooks = Arc::new(
+            mg_asr_desktop::shortcuts::DaemonShortcutHooks::new(&cfg, false, wl_env)
+                .with_portal_adapter(portal.clone()),
+        );
+        let hooks_trait: Arc<dyn ShortcutHooks> = hooks.clone();
+        let temp = tempdir();
+        let stats = Arc::new(Mutex::new(FakeBackendStats {
+            start_calls: 0,
+            options: Vec::new(),
+        }));
+        let engine = EngineHandle::spawn(Box::new(FakeBackend {
+            stats: Arc::clone(&stats),
+            lang: Language::En,
+            gate: None,
+        }));
+        let (dtx, _drx) = mpsc::channel::<DeliveryIntent>();
+        let service = DaemonService::new(DaemonOptions {
+            hidden: true,
+            config_path: Some(temp.path().join("cfg").join("config.toml")),
+            engine: Some(engine),
+            capture_factory: Some(Arc::new(FakeCaptureFactory)),
+            postproc_resources: Some(PostprocResources::new(None, None)),
+            clipboard: Some(Arc::new(FakeClipboard)),
+            delivery_hooks: Some(Arc::new(RecordingDeliveryHooks { tx: dtx })),
+            shortcut_hooks: Some(hooks_trait),
+            handle_signals: false,
+            prewarm_runtime: false,
+            register_host_app: false,
+            ..DaemonOptions::default()
+        });
+
+        hooks.start(service.clone());
+
+        // Poll Doctor until bridge reports bound shortcuts (or timeout -> panic with Doctor dump).
+        let deadline = Instant::now() + TIMEOUT;
+        let doctor: Value = loop {
+            let raw = service.doctor_json();
+            let v: Value = serde_json::from_str(&raw).expect("Doctor JSON valid");
+            if v["capabilities"]["global_shortcuts"] == json!(true) {
+                break v;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "daemon Doctor never reported working shortcuts after successful bind; last Doctor: {v}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+
+        assert_eq!(doctor["shortcut_backend"], json!("portal"));
+        assert_eq!(doctor["capabilities"]["shortcuts"], json!(true));
+        assert_eq!(doctor["capabilities"]["global_shortcuts"], json!(true));
+        assert!(
+            ShortcutHooks::available(hooks.as_ref()),
+            "DaemonShortcutHooks.available() must be true after successful bind"
+        );
+        assert!(
+            !doctor["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|w| w.as_str())
+                .any(|w| w.contains("global shortcuts backend is unavailable or not initialized")),
+            "spurious unavailable warning on healthy bound shortcuts: {}",
+            doctor["warnings"]
+        );
+
+        let binds = doctor["shortcut_bindings"]
+            .as_array()
+            .expect("bindings array");
+        assert_eq!(binds.len(), 3);
+        assert_eq!(binds[0]["action"], json!("toggle"));
+        assert_eq!(binds[0]["requested"], json!(cfg.toggle));
+        assert_eq!(binds[0]["actual"], json!("CTRL+ALT+F9"));
+        assert_eq!(binds[0]["backend"], json!("portal"));
+        assert_eq!(binds[1]["requested"], json!(cfg.english));
+        assert_eq!(binds[1]["actual"], json!("SUPER+7"));
+        assert_eq!(binds[2]["requested"], json!(cfg.persian));
+        assert_eq!(binds[2]["actual"], json!("ALT+SHIFT+K"));
+
+        // Hooks `bindings()` and `shared_status()` see the exact same live data.
+        let hook_bindings = ShortcutHooks::bindings(hooks.as_ref());
+        assert_eq!(hook_bindings, binds.clone());
+        assert_eq!(
+            hooks.shared_status().reports()[0].actual.as_deref(),
+            Some("CTRL+ALT+F9")
+        );
+
+        // Commands emitted by portal signals still flow bridge -> service.
+        portal.emit_activated("toggle-en");
+        let cmd_deadline = Instant::now() + TIMEOUT;
+        loop {
+            let snap = service.get_snapshot();
+            if snap.phase == SessionPhase::Listening {
+                assert_eq!(snap.language, Some(Language::En));
+                break;
+            }
+            assert!(
+                Instant::now() < cmd_deadline,
+                "shortcut command from bridge did not start session: {snap:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(lock(&stats).start_calls, 1);
+
+        // Stop via toggle shortcut signal and let it finish.
+        portal.emit_activated("toggle");
+        let fin_deadline = Instant::now() + TIMEOUT;
+        while service.get_snapshot().phase != SessionPhase::Finished {
+            assert!(
+                Instant::now() < fin_deadline,
+                "shortcut stop did not finish session"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // ShortcutsChanged updates Doctor live.
+        portal.emit(PortalEvent::ShortcutsChanged {
+            session_path: portal.current_session_path(),
+            shortcuts: vec![
+                shortcut_info("toggle", "F13"),
+                shortcut_info("toggle-en", "SUPER+7"),
+                shortcut_info("toggle-fa", "ALT+SHIFT+K"),
+            ],
+        });
+        let ch_deadline = Instant::now() + TIMEOUT;
+        loop {
+            let v: Value = serde_json::from_str(&service.doctor_json()).unwrap();
+            if v["shortcut_bindings"][0]["actual"] == json!("F13") {
+                assert_eq!(v["capabilities"]["global_shortcuts"], json!(true));
+                break;
+            }
+            assert!(
+                Instant::now() < ch_deadline,
+                "Doctor did not reflect ShortcutsChanged update"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Shutdown joins bridge and backend worker threads and closes portal session.
+        let shut_start = Instant::now();
+        service.shutdown();
+        assert!(
+            shut_start.elapsed() < Duration::from_secs(5),
+            "service shutdown must join bridge/worker quickly"
+        );
+        assert!(
+            portal.closed_session_count() >= 1,
+            "bridge shutdown must drop ShortcutRuntime and close portal session cleanly"
+        );
+        // Idempotent direct hooks shutdown is also fast.
+        let h2 = Instant::now();
+        ShortcutHooks::shutdown(hooks.as_ref());
+        assert!(h2.elapsed() < Duration::from_secs(1));
+        return;
+    }
+
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "daemon_bridge_success_populates_hooks_and_doctor_actual_bindings",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "1")
+        .env("WAYLAND_DISPLAY", "wayland-test")
+        .env("XDG_SESSION_TYPE", "wayland")
+        .env_remove("DISPLAY")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run bridge Doctor child");
+    assert!(
+        out.status.success(),
+        "bridge Doctor child failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn daemon_hooks_x11_bridge_failure_updates_same_shared_status_cleanly() {
+    let cfg = ShortcutConfig::default();
+    let x11_env = ShortcutSessionEnv {
+        wayland_display: None,
+        display: Some(":12399".to_owned()),
+        xdg_session_type: Some("x11".to_owned()),
+    };
+    let hooks = Arc::new(mg_asr_desktop::shortcuts::DaemonShortcutHooks::new(
+        &cfg, false, x11_env,
+    ));
+    let temp = tempdir();
+    let service = DaemonService::new(DaemonOptions {
+        hidden: true,
+        config_path: Some(temp.path().join("cfg").join("config.toml")),
+        postproc_resources: Some(PostprocResources::new(None, None)),
+        clipboard: Some(Arc::new(FakeClipboard)),
+        shortcut_hooks: Some(hooks.clone()),
+        handle_signals: false,
+        prewarm_runtime: false,
+        register_host_app: false,
+        ..DaemonOptions::default()
+    });
+    hooks.start(service.clone());
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let warns = ShortcutHooks::warnings(hooks.as_ref());
+        if warns.iter().any(|w| w.contains("mg-asr toggle")) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "X11 bridge failure did not update shared warnings: {warns:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!hooks.available());
+    assert!(!ShortcutHooks::available(hooks.as_ref()));
+    assert!(
+        ShortcutHooks::bindings(hooks.as_ref())
+            .iter()
+            .all(|b| b["actual"].is_null())
+    );
+    service.shutdown();
+}
+
+#[test]
+fn portal_spawn_with_shared_uses_exact_callers_shared_arc() {
+    let cfg = ShortcutConfig::default();
+    let portal = FakePortalAdapter::new();
+    let shared = Arc::new(SharedShortcutStatus::new(&cfg, "portal", false, true));
+    let (rt, _rx) = mg_asr_desktop::shortcuts::portal::spawn_portal_shortcuts_with_shared(
+        portal,
+        &cfg,
+        false,
+        shared.clone(),
+        mg_asr_desktop::shortcuts::portal::PortalTimeouts::default(),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    )
+    .expect("portal spawn with shared ok");
+    assert!(Arc::ptr_eq(&shared, &rt.shared_status()));
+    assert!(shared.available());
+    assert_eq!(
+        shared.reports()[0].actual.as_deref(),
+        Some("CTRL+ALT+SPACE (portal)")
+    );
+    rt.shutdown();
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
