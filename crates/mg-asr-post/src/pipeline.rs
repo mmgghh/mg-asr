@@ -1,5 +1,4 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 use std::sync::Arc;
 
 use mg_asr_core::{FinalizedSegment, Language, PostprocSettings, join_words};
@@ -7,7 +6,6 @@ use mg_asr_core::{FinalizedSegment, Language, PostprocSettings, join_words};
 use crate::error::PostError;
 use crate::guard::words_equivalent;
 use crate::normalize::normalize;
-use crate::punctuation::english::EnglishPunctuator;
 
 const NORMALIZE_STAGE: &str = "normalize";
 const FALLBACK_WORD_SEQUENCE_CHANGED: &str = "word_sequence_changed";
@@ -54,25 +52,6 @@ impl PostprocPipeline {
             english,
             persian,
         }
-    }
-
-    /// Builds a pipeline that loads the English punctuation model once from
-    /// `english_model_dir` (with `threads` CPU threads).
-    ///
-    /// If `english_model_dir` is `None` or the model pack is missing/unloadable,
-    /// the pipeline keeps `english` as `None` so `process_fast` still returns
-    /// normalized text with `fallback = Some("en_punctuator_unavailable")`
-    /// instead of failing transcription.
-    pub fn with_loaded_english(
-        settings: PostprocSettings,
-        english_model_dir: Option<&Path>,
-        threads: u16,
-        persian: Option<Arc<dyn Punctuator>>,
-    ) -> Self {
-        let english: Option<Arc<dyn Punctuator>> = english_model_dir
-            .and_then(|dir| EnglishPunctuator::load(dir, threads).ok())
-            .map(|p| Arc::new(p) as Arc<dyn Punctuator>);
-        Self::new(settings, english, persian)
     }
 
     /// Runs the synchronous fast path. Never runs Persian punctuation and never

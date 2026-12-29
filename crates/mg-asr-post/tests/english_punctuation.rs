@@ -326,21 +326,6 @@ fn disabled_settings_skip_english_punctuator() {
     assert_eq!(out3.fallback.as_deref(), Some("en_punctuator_unavailable"));
 }
 
-#[test]
-fn pipeline_loaded_english_constructor_handles_missing_model_pack() {
-    let tmp = TempDir::new("pipeline-missing-pack");
-    let pipeline = PostprocPipeline::with_loaded_english(en_settings(), Some(tmp.path()), 1, None);
-    let seg = segment(4, Language::En, &["hello", "world"]);
-    let out = pipeline.process_fast(&seg);
-    assert_eq!(out.text, "hello world");
-    assert_eq!(out.fallback.as_deref(), Some("en_punctuator_unavailable"));
-
-    // `None` model dir behaves identically (no model configured).
-    let pipeline_none = PostprocPipeline::with_loaded_english(en_settings(), None, 1, None);
-    let out_none = pipeline_none.process_fast(&seg);
-    assert_eq!(out_none, out);
-}
-
 // ---------------------------------------------------------------------------
 // `tidy_english` unit tests
 // ---------------------------------------------------------------------------

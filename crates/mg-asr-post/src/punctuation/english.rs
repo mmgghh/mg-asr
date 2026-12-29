@@ -6,7 +6,6 @@ use std::path::Path;
 use sherpa_onnx::{OnlinePunctuation, OnlinePunctuationConfig, OnlinePunctuationModelConfig};
 
 use crate::error::PostError;
-use crate::guard::words_equivalent;
 use crate::pipeline::Punctuator;
 
 /// Punctuator identifier recorded in `ProcessedSegment::stages`.
@@ -90,15 +89,7 @@ impl Punctuator for EnglishPunctuator {
         let raw = self.inner.add_punctuation(text).ok_or_else(|| {
             PostError::PunctuatorFailed("add_punctuation returned no output".to_owned())
         })?;
-        let tidied = tidy_english(&raw);
-
-        if !words_equivalent(text, &tidied) {
-            return Err(PostError::PunctuatorFailed(
-                "punctuated output failed the word-equivalence guard".to_owned(),
-            ));
-        }
-
-        Ok(tidied)
+        Ok(tidy_english(&raw))
     }
 }
 
