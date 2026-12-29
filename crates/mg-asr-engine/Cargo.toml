@@ -11,3 +11,5 @@ tinyasr.workspace = true
 mg-asr-core.workspace = true
 thiserror.workspace = true
 crossbeam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true

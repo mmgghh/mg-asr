@@ -1,6 +1,7 @@
 //! Shared contracts for mg-asr (language, transcript reducer, settings, paths, export schema, client traits).
 
 pub mod language;
+pub mod paths;
 pub mod settings;
 pub mod transcript;
 

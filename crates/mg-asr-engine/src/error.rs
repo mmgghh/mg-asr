@@ -21,4 +21,10 @@ pub enum EngineError {
     /// The bounded PCM queue is full or stayed full past the push timeout.
     #[error("engine audio queue is full")]
     QueueFull,
+    /// The child backend executable could not be found or spawned.
+    #[error("failed to spawn ASR child process: {0}")]
+    Spawn(String),
+    /// A child backend process exited unsuccessfully, timed out, or broke its pipe.
+    #[error("ASR child process failed: {0}")]
+    ChildExit(String),
 }
