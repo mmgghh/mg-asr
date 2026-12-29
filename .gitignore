@@ -6,4 +6,6 @@
 *.tzf.gz
 *.onnx
 *.tpar
+/models/*/*.tmp.*
+/models/*/*.part.*
 bench/fixtures/*.wav

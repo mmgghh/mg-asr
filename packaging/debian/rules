@@ -37,6 +37,7 @@ override_dh_auto_configure:
 
 override_dh_auto_build:
 	@command -v cargo >/dev/null 2>&1 || { echo "error: cargo not found; install Rust >= 1.89 (see debian/README.source)" >&2; exit 1; }
+	@command -v rustc >/dev/null 2>&1 || { echo "error: rustc not found; install Rust >= 1.89 (see debian/README.source)" >&2; exit 1; }
 	@rustc --version | awk '{ split($$2, v, "."); if (v[1] < 1 || (v[1] == 1 && v[2] < 89)) { print "error: rustc >= 1.89 is required for pinned TinyASR; found " $$0 > "/dev/stderr"; exit 1 } }'
 	cargo build --release --locked --offline --bin mg-asr --bin mg-asr-fa-punct
 
@@ -45,15 +46,16 @@ override_dh_auto_test:
 	# compiles the release binaries.
 
 override_dh_auto_clean:
-	rm -rf $(STAGE)
+	rm -rf "$(STAGE)"
 
 override_dh_auto_install:
 	set -eu; \
+	bash tools/fetch-models.sh --check; \
 	stage="$(STAGE)"; \
 	rm -rf "$$stage"; \
 	ensure_file() { [ -f "$$1" ] || { echo "error: missing $$2: $$1 (run tools/fetch-models.sh for release preparation)" >&2; exit 1; }; }; \
-	install -Dm755 $(CARGO_TARGET_DIR)/release/mg-asr "$$stage/usr/bin/mg-asr"; \
-	install -Dm755 $(CARGO_TARGET_DIR)/release/mg-asr-fa-punct "$$stage/usr/bin/mg-asr-fa-punct"; \
+	install -Dm755 "$(CARGO_TARGET_DIR)/release/mg-asr" "$$stage/usr/bin/mg-asr"; \
+	install -Dm755 "$(CARGO_TARGET_DIR)/release/mg-asr-fa-punct" "$$stage/usr/bin/mg-asr-fa-punct"; \
 	install -Dm644 packaging/desktop/org.mgasr.MgAsr.desktop "$$stage/usr/share/applications/org.mgasr.MgAsr.desktop"; \
 	install -Dm644 packaging/autostart/mg-asr-daemon.desktop "$$stage/etc/xdg/autostart/mg-asr-daemon.desktop"; \
 	install -Dm644 packaging/systemd/mg-asr.service "$$stage/usr/lib/systemd/user/mg-asr.service"; \
@@ -86,7 +88,7 @@ override_dh_auto_install:
 	install -Dm644 packaging/TINYASR-SOURCE "$$stage/usr/share/doc/mg-asr-models-fa-punctuation/TINYASR-SOURCE"
 
 override_dh_install:
-	dh_install --sourcedir=$(STAGE)
+	dh_install --sourcedir="$(STAGE)"
 
 # Keep the full GPL license text readable at its installed path.
 override_dh_compress:

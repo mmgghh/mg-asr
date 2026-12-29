@@ -57,5 +57,5 @@ name = "config.json"
 url = "https://huggingface.co/Horizon-Labs/punctuation-restoration-small/resolve/23399c0377ed6202a3b8a79265087db6f92bafc8/config.json"
 sha256 = "f457c77954f0720ff2c0624b92714fb551bd19c42fba0625ee7af1740df49e05"
 bytes = 2110
-required = false
-note = "Upstream model config (source of id2label and token ids); informational."
+required = true
+note = "Upstream model config (source of id2label and token ids); distributed in the optional package."

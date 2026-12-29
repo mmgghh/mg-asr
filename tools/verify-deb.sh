@@ -71,10 +71,10 @@ portal_id="$(sed -n 's/.*APP_ID: &str = "\([^"]*\)".*/\1/p' crates/mg-asr-deskto
     || die "desktop file basename does not match portal app ID $portal_id"
 grep -Fxq "Exec=/usr/bin/mg-asr tui" "$desktop_file" \
     || die "desktop entry Exec must launch /usr/bin/mg-asr tui"
-grep -Fq "Exec=/usr/bin/mg-asr daemon" packaging/autostart/mg-asr-daemon.desktop \
-    || die "autostart entry does not launch /usr/bin/mg-asr daemon"
-grep -Fq "ExecStart=/usr/bin/mg-asr daemon" packaging/systemd/mg-asr.service \
-    || die "systemd unit does not launch /usr/bin/mg-asr daemon"
+grep -Fxq "Exec=/usr/bin/mg-asr daemon --hidden" packaging/autostart/mg-asr-daemon.desktop \
+    || die "autostart entry must launch /usr/bin/mg-asr daemon --hidden"
+grep -Fxq "ExecStart=/usr/bin/mg-asr daemon --hidden" packaging/systemd/mg-asr.service \
+    || die "systemd unit must launch /usr/bin/mg-asr daemon --hidden"
 
 info "Staging isolated source tree for dpkg-buildpackage"
 # Use a fixed ignored build path so Cargo workspace fingerprints stay warm
@@ -149,10 +149,6 @@ has_path() {
     local contents="$1" path="$2"
     printf '%s\n' "$contents" | grep -Fxq "./$path"
 }
-has_doc() {
-    local contents="$1" path="$2"
-    has_path "$contents" "$path" || has_path "$contents" "$path.gz"
-}
 for path in \
     usr/bin/mg-asr \
     usr/share/applications/org.mgasr.MgAsr.desktop \
@@ -173,6 +169,9 @@ for doc in LICENSE NOTICE TINYASR-SOURCE; do
 done
 if has_path "$mg_contents" "usr/bin/mg-asr-fa-punct"; then
     die "mg-asr base package must not include the optional mg-asr-fa-punct worker"
+fi
+if printf '%s\n' "$mg_contents" | grep -q '^\./usr/share/mg-asr/models/fa-punctuation/'; then
+    die "mg-asr base package must not include the optional fa-punctuation model pack"
 fi
 if dpkg-deb --ctrl-tarfile "$mg_deb" | tar -tf - | grep -Eq '^\./(postinst|preinst|prerm|postrm|config)$'; then
     die "mg-asr must not ship maintainer scripts (no postinst enabling services or prompting)"
